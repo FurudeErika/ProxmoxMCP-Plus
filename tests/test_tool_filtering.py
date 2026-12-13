@@ -16,11 +16,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from proxmox_mcp.config.loader import load_config
 from proxmox_mcp.server import ProxmoxMCPServer
-from proxmox_mcp.services.tool_catalog import BUILTIN_TOOL_NAMES
+from proxmox_mcp.services.tool_catalog import APPROVAL_TOOLS, BUILTIN_TOOL_NAMES
 from proxmox_mcp.services.tool_registry import ToolExposurePolicy, ToolRegistry
 
 ROOT = Path(__file__).resolve().parent.parent
 SSH_ONLY_TOOLS = {"execute_container_command", "update_container_ssh_keys", "execute_node_command"}
+CONDITIONAL_TOOLS = SSH_ONLY_TOOLS | APPROVAL_TOOLS
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +94,7 @@ async def test_unconfigured_filter_preserves_default_tool_surface(tmp_path):
         assert server.config.mcp.tool_allowlist is None
         assert server.config.mcp.tool_denylist is None
         assert server.tool_exposure_policy.mode == "all"
-        assert await _tool_names(server) == BUILTIN_TOOL_NAMES - SSH_ONLY_TOOLS
+        assert await _tool_names(server) == BUILTIN_TOOL_NAMES - CONDITIONAL_TOOLS
     finally:
         server.close()
 
@@ -125,7 +126,7 @@ async def test_file_denylist_excludes_only_requested_tools(tmp_path):
         tool_names = await _tool_names(server)
         assert "create_vm" not in tool_names
         assert "delete_vm" not in tool_names
-        assert tool_names == BUILTIN_TOOL_NAMES - SSH_ONLY_TOOLS - {
+        assert tool_names == BUILTIN_TOOL_NAMES - CONDITIONAL_TOOLS - {
             "create_vm",
             "delete_vm",
         }
@@ -186,7 +187,7 @@ async def test_explicitly_empty_environment_filter(tmp_path, monkeypatch, mode):
     monkeypatch.setenv(f"MCP_TOOL_{mode.upper()}", "")
     server = _create_server(_write_config(tmp_path))
     try:
-        expected = set() if mode == "allowlist" else BUILTIN_TOOL_NAMES - SSH_ONLY_TOOLS
+        expected = set() if mode == "allowlist" else BUILTIN_TOOL_NAMES - CONDITIONAL_TOOLS
         assert await _tool_names(server) == expected
     finally:
         server.close()
@@ -201,7 +202,7 @@ async def test_discovery_tool_obeys_exposure_filter(tmp_path, mode):
         if mode == "allowlist":
             assert names == {"list_targets"}
         else:
-            assert names == BUILTIN_TOOL_NAMES - SSH_ONLY_TOOLS - {"list_targets"}
+            assert names == BUILTIN_TOOL_NAMES - CONDITIONAL_TOOLS - {"list_targets"}
             with pytest.raises(ToolError, match="Unknown tool"):
                 await server.mcp.call_tool("list_targets", {})
     finally:

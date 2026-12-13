@@ -20,6 +20,9 @@ def _tokens_match(provided: str | None, expected: str | None) -> bool:
         return False
 
 
+OP_POLICY_APPROVAL_QUEUED = "OP_POLICY_APPROVAL_QUEUED"
+
+
 @dataclass(frozen=True)
 class CommandPolicyDecision:
     allowed: bool
@@ -114,6 +117,12 @@ class CommandPolicyGate:
         mode = self.config.high_risk_mode
         if mode == "disabled":
             return CommandPolicyDecision(True, "OP_POLICY_DISABLED", "High-risk policy is disabled")
+        if mode == "approval":
+            return CommandPolicyDecision(
+                False,
+                OP_POLICY_APPROVAL_QUEUED,
+                f"High-risk operation '{operation_name}' requires out-of-band human approval",
+            )
 
         expected_token = self.config.high_risk_approval_token or self.config.approval_token
         requires_token = self.config.high_risk_require_approval_token

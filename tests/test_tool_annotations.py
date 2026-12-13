@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolRequest, ToolAnnotations
 
 from proxmox_mcp.server import ProxmoxMCPServer
+from proxmox_mcp.services.approvals import hash_password
 from proxmox_mcp.services.tool_catalog import BUILTIN_TOOL_ANNOTATIONS, BUILTIN_TOOL_NAMES
 from proxmox_mcp.tools.vm import VMTools
 from proxmox_mcp.services.tool_wrappers import _READ_ONLY_TOOLS
@@ -26,6 +27,8 @@ def _create_server(tmp_path: Path) -> ProxmoxMCPServer:
         "logging": {"level": "INFO"},
         "jobs": {"sqlite_path": str(tmp_path / "jobs.sqlite3")},
         "ssh": {"user": "root", "allow_node_commands": True},
+        # Enabled so that the approval status tools are registered as well.
+        "approval": {"enabled": True, "port": 18812, "password_hash": hash_password("correct horse battery")},
     }
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config), encoding="utf-8")

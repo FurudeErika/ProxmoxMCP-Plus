@@ -153,7 +153,7 @@ class CommandPolicyConfig(BaseModel):
     )
     require_approval_token: bool = False
     approval_token: Optional[str] = None
-    high_risk_mode: Literal["disabled", "audit_only", "enforce"] = "audit_only"
+    high_risk_mode: Literal["disabled", "audit_only", "enforce", "approval"] = "audit_only"
     high_risk_operations: List[str] = Field(
         default_factory=lambda: [
             "delete_vm",
@@ -177,6 +177,50 @@ class CommandPolicyConfig(BaseModel):
     )
     high_risk_require_approval_token: bool = False
     high_risk_approval_token: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_approval_mode(self) -> "CommandPolicyConfig":
+        if self.high_risk_mode == "approval" and self.high_risk_require_approval_token:
+            raise ValueError(
+                "high_risk_mode='approval' cannot be combined with high_risk_require_approval_token; "
+                "a token sent by the MCP client would bypass the human approval"
+            )
+        return self
+
+
+_SCRYPT_HASH_RE = re.compile(r"^scrypt:[0-9]+:[0-9]+:[0-9]+:[0-9a-f]{32,}:[0-9a-f]{128}$")
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+class ApprovalConfig(BaseModel):
+    """Out-of-band approval listener for ``high_risk_mode="approval"``."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    enabled: StrictBool = False
+    host: str = "127.0.0.1"
+    port: int = Field(default=8812, ge=1, le=65535)
+    allow_non_loopback_bind: StrictBool = False
+    password_hash: Optional[str] = None
+    ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    max_failed_attempts: int = Field(default=5, ge=1, le=100)
+    lockout_seconds: int = Field(default=300, ge=1, le=86400)
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    sqlite_path: Optional[str] = None
+    language: Literal["en", "de"] = "en"
+
+    @model_validator(mode="after")
+    def validate_listener(self) -> "ApprovalConfig":
+        if not self.enabled:
+            return self
+        if self.password_hash is None or _SCRYPT_HASH_RE.fullmatch(self.password_hash.strip()) is None:
+            raise ValueError(
+                "approval.password_hash is missing or malformed; generate it with proxmox-mcp-approval-hash"
+            )
+        if self.host not in _LOOPBACK_HOSTS and not self.allow_non_loopback_bind:
+            raise ValueError(
+                "approval.host must be a loopback address unless approval.allow_non_loopback_bind is true"
+            )
+        return self
 
 
 class JobsConfig(BaseModel):
@@ -273,6 +317,23 @@ class Config(BaseModel):
     vm_ssh: VMSSHProfiles = Field(default_factory=dict)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     command_policy: CommandPolicyConfig = Field(default_factory=CommandPolicyConfig)
+    approval: ApprovalConfig = Field(default_factory=ApprovalConfig)
+
+    @model_validator(mode="after")
+    def validate_approval_listener(self) -> "Config":
+        policies = [self.command_policy] + [
+            target.command_policy for target in (self.targets or {}).values() if target.command_policy is not None
+        ]
+        if any(policy.high_risk_mode == "approval" for policy in policies) and not self.approval.enabled:
+            raise ValueError("high_risk_mode='approval' requires approval.enabled=true")
+        if (
+            self.approval.enabled
+            and self.mcp.transport in {"SSE", "STREAMABLE"}
+            and self.approval.port == self.mcp.port
+        ):
+            # Port alone: a wildcard MCP bind also covers loopback.
+            raise ValueError("approval.port must differ from mcp.port")
+        return self
 
     @model_validator(mode="after")
     def validate_target_shape(self) -> "Config":

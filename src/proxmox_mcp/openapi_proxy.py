@@ -28,6 +28,9 @@ from proxmox_mcp.services.tool_registry import ToolExposurePolicy
 from proxmox_mcp.services.tool_catalog import BUILTIN_TOOL_NAMES
 from proxmox_mcp.security.sanitization import sanitize_string
 from proxmox_mcp.security.access import authorize_client
+from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED
+from proxmox_mcp.services.approval_flow import approvals_sqlite_path, queue_job_request
+from proxmox_mcp.services.approvals import ApprovalStore
 
 LOGGER = logging.getLogger(__name__)
 
@@ -252,6 +255,8 @@ def create_app(
     target_readonly: dict[str, bool] | None = None,
     tool_exposure_policy: Any | None = None,
     client_permissions: dict[str, Any] | None = None,
+    approval_store: Any | None = None,
+    approval_ttl_seconds: int = 300,
 ) -> FastAPI:
     """Create a FastAPI app that mirrors mcpo behavior and adds ops routes."""
     api_dependency = _get_verify_api_key(api_key) if api_key else None
@@ -432,13 +437,14 @@ def create_app(
         job_store_local: Any,
         job_id: str,
         approval_token: Optional[str],
-    ) -> None:
+    ) -> dict[str, Any] | None:
+        """Raise if refused; return the job if it must be queued for approval."""
         job = job_store_local.get_job(job_id)
         operation_name = str(job.get("tool_name") or "")
         _authorize_job(operation_name, target)
         policy = getattr(app.state, "command_policies", {}).get(target)
         if policy is None:
-            return
+            return None
         decision = policy.evaluate_operation(
             operation_name,
             approval_token=approval_token,
@@ -451,8 +457,18 @@ def create_app(
                 safe_job_id,
                 safe_operation_name,
             )
+        if decision.code == OP_POLICY_APPROVAL_QUEUED and approval_store is not None:
+            return dict(job)
         if not decision.allowed:
             raise PermissionError(decision.message)
+        return None
+
+    def _queue_job_request(tool: str, target: str, job: dict[str, Any], kwargs: dict[str, Any]) -> JSONResponse:
+        record = queue_job_request(
+            cast(ApprovalStore, approval_store), tool_name=tool, target=target, kwargs=kwargs, job=job,
+            principal="_api_key" if api_key else "_anonymous", ttl_seconds=approval_ttl_seconds,
+        )
+        return JSONResponse(status_code=202, content={"status": "approval_required", **record.public_view(time.time())})
 
     @app.get("/jobs", dependencies=job_auth_dependencies)
     def list_jobs(
@@ -485,7 +501,11 @@ def create_app(
             name, store = _require_job_store(target)
             _authorize_job('reconcile_job', name)
             _enforce_target_mutation(name)
-            _enforce_job_retry_policy(name, store, job_id, approval_token)
+            queued = _enforce_job_retry_policy(name, store, job_id, approval_token)
+            if queued is not None:
+                return _queue_job_request("reconcile_job", name, queued, {
+                    "job_id": job_id, "upid": upid, "confirmed_not_submitted": confirmed_not_submitted,
+                })
             return JSONResponse(content=store.reconcile_job(job_id, upid=upid, confirmed_not_submitted=confirmed_not_submitted))
         except Exception as exc:
             return _job_error_response(exc)
@@ -532,7 +552,9 @@ def create_app(
             target_name, job_store_local = _require_job_store(target)
             _authorize_job('retry_job', target_name)
             _enforce_target_mutation(target_name)
-            _enforce_job_retry_policy(target_name, job_store_local, job_id, approval_header or approval_token)
+            queued = _enforce_job_retry_policy(target_name, job_store_local, job_id, approval_header or approval_token)
+            if queued is not None:
+                return _queue_job_request("retry_job", target_name, queued, {"job_id": job_id})
             payload = job_store_local.retry_job(job_id)
             return JSONResponse(status_code=202, content=payload)
         except Exception as exc:  # noqa: BLE001
@@ -630,6 +652,7 @@ def main() -> None:
     command_policies: dict[str, Any] = {}
     target_readonly: dict[str, bool] = {}
     proxmox_managers: list[Any] = []
+    approval_store: Any | None = None
     config = None
     config_path = os.getenv("PROXMOX_MCP_CONFIG")
     if config_path:
@@ -682,6 +705,12 @@ def main() -> None:
             command_policies.clear()
             target_readonly.clear()
             proxmox_managers.clear()
+    if config is not None and config.approval.enabled:
+        # Proxy only queues; the MCP server process owns the listener and executes.
+        if args.port == config.approval.port:
+            _close_job_resources(job_stores, proxmox_managers)
+            parser.error("--port must differ from approval.port")
+        approval_store = ApprovalStore(approvals_sqlite_path(config))
 
     try:
         app = create_app(
@@ -697,10 +726,14 @@ def main() -> None:
             target_readonly=target_readonly,
             client_permissions=config.mcp.client_permissions if config is not None else None,
             tool_exposure_policy=ToolExposurePolicy(known_tools=BUILTIN_TOOL_NAMES, allowlist=config.mcp.tool_allowlist, denylist=config.mcp.tool_denylist) if config is not None else None,
+            approval_store=approval_store,
+            approval_ttl_seconds=config.approval.ttl_seconds if config is not None else 300,
         )
         uvicorn.run(app, host=args.host, port=args.port)
     finally:
         _close_job_resources(job_stores, proxmox_managers)
+        if approval_store is not None:
+            approval_store.close()
 
 
 if __name__ == "__main__":

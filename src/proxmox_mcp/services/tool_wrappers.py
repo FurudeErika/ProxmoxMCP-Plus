@@ -5,6 +5,7 @@ from typing import Any, Awaitable, Callable
 from proxmox_mcp.services.tool_registry import ToolRegistryPlugin, approval_context
 from proxmox_mcp.models.tooling import result_succeeded, result_status
 from proxmox_mcp.security.access import authorize_client, client_principal
+from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED
 
 def _log_safe(value: object, max_length: int = 200) -> str:
     return str(value).replace("\r", "").replace("\n", "")[:max_length]
@@ -17,8 +18,12 @@ _READ_ONLY_TOOLS = {
     "get_next_vmid", "get_containers", "preflight_container_migration",
     "get_container_config", "get_container_ip", "list_snapshots", "list_isos", "list_templates",
     "list_backups", "get_node_syslog", "get_task_log", "get_cluster_log", "get_node_firewall_log",
-    "get_guest_firewall_log",
+    "get_guest_firewall_log", "get_approval_status", "list_pending_approvals",
 }
+
+
+def _approval_queued(server: Any, decision: Any) -> bool:
+    return decision.code == OP_POLICY_APPROVAL_QUEUED and getattr(server, "approvals", None) is not None
 
 
 class RegistryPluginBase(ToolRegistryPlugin):
@@ -32,7 +37,8 @@ class RegistryPluginBase(ToolRegistryPlugin):
         *,
         high_risk: bool,
         resolved_target: Any,
-    ) -> None:
+    ) -> bool:
+        """Raise if refused; True if the call must be queued for approval."""
         policy = server.target_command_policies[resolved_target.name]
         decision = policy.evaluate_operation(
             tool_name,
@@ -40,8 +46,11 @@ class RegistryPluginBase(ToolRegistryPlugin):
         )
         if decision.code == "OP_POLICY_AUDIT_ALLOW":
             server.logger.warning("High-risk tool invoked in audit-only mode: %s", _log_safe(tool_name))
+        if _approval_queued(server, decision):
+            return True
         if not decision.allowed:
             raise ValueError(decision.message)
+        return False
 
     def _enforce_job_retry_policy(
         self,
@@ -50,7 +59,7 @@ class RegistryPluginBase(ToolRegistryPlugin):
         approval_token: str | None,
         *,
         resolved_target: Any,
-    ) -> None:
+    ) -> bool:
         # Use target-isolated job store; provably same target as readonly/policy check.
         job_store = server.target_job_stores[resolved_target.name]
         job = job_store.get_job(job_id)
@@ -71,8 +80,11 @@ class RegistryPluginBase(ToolRegistryPlugin):
                 safe_job_id,
                 safe_operation_name,
             )
+        if _approval_queued(server, decision):
+            return True
         if not decision.allowed:
             raise ValueError(decision.message)
+        return False
 
     def _wrap_sync(
         self,
@@ -96,7 +108,7 @@ class RegistryPluginBase(ToolRegistryPlugin):
                         f"Target '{resolved_target.name}' is configured read-only; "
                         f"tool '{tool_name}' is not permitted"
                     )
-                self._enforce_operation_policy(
+                needs_approval = self._enforce_operation_policy(
                     server,
                     tool_name,
                     approval_token if isinstance(approval_token, str) else None,
@@ -108,17 +120,24 @@ class RegistryPluginBase(ToolRegistryPlugin):
                     job_id = kwargs.get("job_id")
                     if job_id is None and args:
                         job_id = args[0]
-                    self._enforce_job_retry_policy(
+                    needs_approval = self._enforce_job_retry_policy(
                         server,
                         str(job_id) if job_id is not None else "",
                         approval_token if isinstance(approval_token, str) else None,
                         resolved_target=resolved_target,
-                    )
+                    ) or needs_approval
                 toolset = server.target_tools(resolved_target.name)
                 handler = handler_factory(toolset)
                 if tool_name in {"retry_job", "reconcile_job"}:
                     kwargs.pop("approval_token", None)
-                result = handler(*args, **kwargs)
+                if needs_approval:
+                    result = server.approvals.queue(
+                        tool_name=tool_name, target=resolved_target.name,
+                        principal=client_principal(server.config.mcp.transport), toolset=toolset,
+                        handler=handler, args=args, kwargs=kwargs, now=time.time(),
+                    )
+                else:
+                    result = handler(*args, **kwargs)
                 success = result_succeeded(result)
                 outcome = result_status(result)
                 return result
@@ -150,13 +169,15 @@ class RegistryPluginBase(ToolRegistryPlugin):
                         f"Target '{resolved_target.name}' is configured read-only; "
                         f"tool '{tool_name}' is not permitted"
                     )
-                self._enforce_operation_policy(
+                if self._enforce_operation_policy(
                     server,
                     tool_name,
                     approval_token if isinstance(approval_token, str) else None,
                     high_risk=high_risk,
                     resolved_target=resolved_target,
-                )
+                ):
+                    # Async command tools: follow-up. Fail closed until then.
+                    raise ValueError(f"Tool '{tool_name}' does not support the approval queue yet")
                 toolset = server.target_tools(resolved_target.name)
                 handler = handler_factory(toolset)
                 result = await handler(*args, **kwargs)

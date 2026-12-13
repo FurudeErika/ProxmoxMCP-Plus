@@ -256,6 +256,39 @@ class JobsToolsPlugin(RegistryPluginBase):
             )
 
 
+class ApprovalToolsPlugin(RegistryPluginBase):
+    """Approval status tools; registered only when approvals are enabled."""
+
+    def register(self, server: Any) -> None:
+        runtime = getattr(server, "approvals", None)
+        if runtime is None:
+            return
+
+        def visible(record: Any) -> bool:
+            allowed = permitted_targets(server.config.mcp.client_permissions, client_principal(server.config.mcp.transport))
+            return allowed is None or record.target in allowed
+
+        @server.tool_registry.tool(
+            description="Check a queued high-risk operation by operation_id: pending, executing, executed, failed, "
+            "denied, expired or unknown, with its result once finished. Never returns approval secrets."
+        )
+        def get_approval_status(
+            operation_id: Annotated[str, Field(description="operation_id returned when the operation was queued")],
+        ) -> Any:
+            record = runtime.store.get(operation_id)
+            if record is None or not visible(record):
+                raise ValueError("Unknown approval operation_id")
+            return record.public_view(time.time())
+
+        @server.tool_registry.tool(
+            description="List high-risk operations waiting for human approval, with sanitized summaries."
+        )
+        def list_pending_approvals() -> Any:
+            now = time.time()
+            pending = runtime.store.list_requests(states={"pending"})
+            return {"pending": [record.public_view(now) for record in pending if visible(record)]}
+
+
 class VMToolsPlugin(RegistryPluginBase):
     def register(self, server: Any) -> None:
         @server.tool_registry.tool(description=GET_VMS_DESC)

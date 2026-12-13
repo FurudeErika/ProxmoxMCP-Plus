@@ -57,6 +57,7 @@ Issues = "https://github.com/im-xiangda-li/ProxmoxMCP-Plus/issues"
 [project.scripts]
 proxmox-mcp = "proxmox_mcp.server:main"
 proxmox-mcp-plus = "proxmox_mcp.server:main"
+proxmox-mcp-approval-hash = "proxmox_mcp.approval_hash:main"
 
 [build-system]
 requires = ["hatchling"]

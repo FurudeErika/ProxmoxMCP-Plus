@@ -34,7 +34,9 @@ from proxmox_mcp.services import (
     ToolRegistry,
     target_job_sqlite_path,
 )
+from proxmox_mcp.services.approval_flow import ApprovalRuntime
 from proxmox_mcp.services.builtin_tool_plugins import (
+    ApprovalToolsPlugin,
     BackupToolsPlugin,
     ContainerToolsPlugin,
     CoreToolsPlugin,
@@ -107,6 +109,7 @@ class ProxmoxMCPServer:
         self.code_mode: CodeMode | None = None
         self.proxmox_managers: dict[str, ProxmoxManager] = {}
         self.target_job_stores: dict[str, JobStore] = {}
+        self.approvals: ApprovalRuntime | None = None
         self.logger = logging.getLogger("proxmox-mcp.server")
         try:
             self._initialize(config_path)
@@ -200,6 +203,14 @@ class ProxmoxMCPServer:
             self.jobs_tools = ts.jobs_tools
             self.log_tools = ts.log_tools
 
+        if self.config.approval.enabled:
+            self.approvals = ApprovalRuntime(self)
+            if self.approvals.recovered:
+                self.logger.warning(
+                    "%d approved operation(s) were interrupted by a restart and are marked unknown; "
+                    "verify them in Proxmox", self.approvals.recovered,
+                )
+
         log_level = cast(
             Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
             self.config.logging.level.upper(),
@@ -284,6 +295,7 @@ class ProxmoxMCPServer:
     def _setup_tools(self) -> None:
         self.tool_registry.add(CoreToolsPlugin())
         self.tool_registry.add(JobsToolsPlugin())
+        self.tool_registry.add(ApprovalToolsPlugin())
         self.tool_registry.add(VMToolsPlugin())
         self.tool_registry.add(ContainerToolsPlugin())
         self.tool_registry.add(SnapshotToolsPlugin())
@@ -315,6 +327,12 @@ class ProxmoxMCPServer:
         return self.target_toolsets[name]
 
     def close(self) -> None:
+        approvals = getattr(self, "approvals", None)
+        if approvals is not None:
+            try:
+                approvals.close()
+            except Exception as exc:
+                self.logger.warning("Failed to close approval runtime: %s", _log_safe(exc))
         if hasattr(self, "job_store"):
             try:
                 self.job_store.close()
@@ -407,6 +425,11 @@ class ProxmoxMCPServer:
         signal.signal(signal.SIGTERM, signal_handler)
 
         try:
+            approvals = getattr(self, "approvals", None)
+            if approvals is not None:
+                approvals.start()
+                host, port = approvals.listener.address
+                self.logger.info("Approval listener on http://%s:%d/", host, port)
             self.logger.info("Starting Proxmox MCP Server with transport: %s", transport)
 
             if transport == "STDIO":

@@ -17,6 +17,8 @@ from .dispatch import DispatchGate
 
 ToolFunction = TypeVar("ToolFunction", bound=Callable[..., Any])
 approval_context: ContextVar[str | None] = ContextVar("operation_approval", default=None)
+# Tools that span all targets and take no target argument.
+TARGETLESS_TOOLS = frozenset({"list_targets", "get_approval_status", "list_pending_approvals"})
 
 
 def _async_dispatch(func: Callable[..., Any], authorize: Callable[[str, dict[str, Any]], None] | None = None, tool_name: str | None = None,
@@ -132,7 +134,7 @@ class ToolRegistry:
             yield
             return
         server = self._server
-        target = "all" if tool == "list_targets" else server.target_registry.resolve(arguments.get("target")).name
+        target = "all" if tool in TARGETLESS_TOOLS else server.target_registry.resolve(arguments.get("target")).name
         if target not in self._limiters:
             self._limiters[target] = DispatchGate(server.config.mcp.worker_limit,
                                                    server.config.mcp.queue_limit, server.config.mcp.queue_timeout)
@@ -147,7 +149,7 @@ class ToolRegistry:
         if not policies:
             return
         principal = client_principal(server.config.mcp.transport)
-        target = None if tool == "list_targets" else server.target_registry.resolve(arguments.get("target")).name
+        target = None if tool in TARGETLESS_TOOLS else server.target_registry.resolve(arguments.get("target")).name
         authorize_client(policies, principal, tool, target)
 
     def add(self, plugin: ToolRegistryPlugin) -> None:

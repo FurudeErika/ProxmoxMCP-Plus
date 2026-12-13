@@ -369,6 +369,14 @@
         {
             "name": "reconcile_job",
             "description": "Reconcile an uncertain retry with a verified task UPID or explicit confirmation that no task was submitted."
+        },
+        {
+            "name": "get_approval_status",
+            "description": "Check a queued high-risk operation awaiting out-of-band human approval"
+        },
+        {
+            "name": "list_pending_approvals",
+            "description": "List high-risk operations waiting for human approval"
         }
     ],
     "keywords": [
