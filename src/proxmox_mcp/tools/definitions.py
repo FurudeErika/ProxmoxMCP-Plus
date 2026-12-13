@@ -735,3 +735,8 @@ until   - Show entries until this UNIX epoch timestamp (optional)
 Example:
 get_guest_firewall_log node='pve' vmid=100 vm_type='qemu' limit=50
 """
+
+GET_APPROVAL_STATUS_DESC = """Check a queued high-risk operation by operation_id: pending, executing, executed,
+failed, denied, expired or unknown, with its result once finished. Never returns approval secrets."""
+
+LIST_PENDING_APPROVALS_DESC = """List high-risk operations waiting for human approval, with sanitized summaries."""

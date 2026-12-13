@@ -75,6 +75,8 @@ from proxmox_mcp.tools.definitions import (
     UPDATE_CONTAINER_SSH_KEYS_DESC,
     UPDATE_VM_CONFIG_DESC,
     UPDATE_VM_RESOURCES_DESC,
+    GET_APPROVAL_STATUS_DESC,
+    LIST_PENDING_APPROVALS_DESC,
 )
 from proxmox_mcp.security.access import client_principal, permitted_targets
 from proxmox_mcp.tools.base import ProxmoxTool
@@ -268,10 +270,7 @@ class ApprovalToolsPlugin(RegistryPluginBase):
             allowed = permitted_targets(server.config.mcp.client_permissions, client_principal(server.config.mcp.transport))
             return allowed is None or record.target in allowed
 
-        @server.tool_registry.tool(
-            description="Check a queued high-risk operation by operation_id: pending, executing, executed, failed, "
-            "denied, expired or unknown, with its result once finished. Never returns approval secrets."
-        )
+        @server.tool_registry.tool(description=GET_APPROVAL_STATUS_DESC)
         def get_approval_status(
             operation_id: Annotated[str, Field(description="operation_id returned when the operation was queued")],
         ) -> Any:
@@ -280,9 +279,7 @@ class ApprovalToolsPlugin(RegistryPluginBase):
                 raise ValueError("Unknown approval operation_id")
             return record.public_view(time.time())
 
-        @server.tool_registry.tool(
-            description="List high-risk operations waiting for human approval, with sanitized summaries."
-        )
+        @server.tool_registry.tool(description=LIST_PENDING_APPROVALS_DESC)
         def list_pending_approvals() -> Any:
             now = time.time()
             pending = runtime.store.list_requests(states={"pending"})
