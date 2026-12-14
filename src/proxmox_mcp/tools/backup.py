@@ -3,7 +3,7 @@ from typing import List, Dict, Optional, Any
 import json
 from datetime import datetime
 from mcp.types import TextContent as Content
-from proxmox_mcp.tools.base import ProxmoxTool, completeness_content
+from proxmox_mcp.tools.base import ProxmoxTool, completeness_content, is_shared_storage
 
 
 def _as_list(maybe: Any) -> List:
@@ -68,6 +68,8 @@ class BackupTools(ProxmoxTool):
             results = []
             failures: list[str] = []
             offline_warnings: list[str] = []
+            read_shared: set = set()
+            shared_failed: Dict[str, List[str]] = {}
             try:
                 nodes = _as_list(self.proxmox.nodes.get())
             except Exception as e:
@@ -100,6 +102,11 @@ class BackupTools(ProxmoxTool):
                     if "backup" not in content_types:
                         continue
 
+                    # A shared storage is listed by every node; read it from the first one that answers.
+                    shared = is_shared_storage(s)
+                    if shared and storage_name in read_shared:
+                        continue
+
                     try:
                         params: Dict[str, Any] = {"content": "backup"}
                         if vmid:
@@ -112,8 +119,16 @@ class BackupTools(ProxmoxTool):
                             item["_node"] = node_name
                             item["_storage"] = storage_name
                             results.append(item)
+                        if shared:
+                            read_shared.add(storage_name)
+                            # Another node answered, so an earlier failure no longer leaves a gap.
+                            for earlier in shared_failed.pop(storage_name, ()):
+                                failures.remove(earlier)
                     except Exception:
-                        failures.append(f"Unable to query backups in {storage_name} on node {node_name}")
+                        failure = f"Unable to query backups in {storage_name} on node {node_name}"
+                        failures.append(failure)
+                        if shared:
+                            shared_failed.setdefault(storage_name, []).append(failure)
                         continue
 
             if not results:
