@@ -18,6 +18,11 @@ Use this page to track version-level behavior changes, upgrade steps, and rollba
 
 ## Release History
 
+### Version `0.8.0`
+
+- Adds an optional, independently authenticated approval queue for high-risk operations. Existing configurations retain their current behavior.
+- See [v0.8.0 notes](../releases/v0.8.0.md) and the [approval queue guide](../approval-queue.md).
+
 ### Version `0.7.9`
 
 - Deduplicates shared storage (`shared: 1`) across cluster nodes in `list_backups`, `list_isos`, and `list_templates` by querying each shared storage from the first responding node, while clearing earlier node failures on failover so complete inventories are not flagged as partial.
