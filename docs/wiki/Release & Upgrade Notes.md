@@ -18,6 +18,11 @@ Use this page to track version-level behavior changes, upgrade steps, and rollba
 
 ## Release History
 
+### Version `0.7.9`
+
+- Deduplicates shared storage (`shared: 1`) across cluster nodes in `list_backups`, `list_isos`, and `list_templates` by querying each shared storage from the first responding node, while clearing earlier node failures on failover so complete inventories are not flagged as partial.
+- See [v0.7.9 notes](../releases/v0.7.9.md).
+
 ### Version `0.7.8`
 
 - Pre-flights `VM.Allocate` on `/vms/{vmid}` via `GET /access/permissions?path=/vms/{vmid}` before stopping running QEMU VMs or LXC containers during forced deletion (`delete_vm` / `delete_container` with `force=True`), preventing unauthorized deletes from force-stopping running guests.

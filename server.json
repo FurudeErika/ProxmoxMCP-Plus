@@ -18,13 +18,13 @@
     "url": "https://github.com/im-xiangda-li/ProxmoxMCP-Plus",
     "source": "github"
   },
-  "version": "0.7.8",
+  "version": "0.7.9",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "proxmox-mcp-plus",
-      "version": "0.7.8",
+      "version": "0.7.9",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
