@@ -267,8 +267,9 @@ class ApprovalToolsPlugin(RegistryPluginBase):
             return
 
         def visible(record: Any) -> bool:
-            allowed = permitted_targets(server.config.mcp.client_permissions, client_principal(server.config.mcp.transport))
-            return allowed is None or record.target in allowed
+            principal = client_principal(server.config.mcp.transport)
+            allowed = permitted_targets(server.config.mcp.client_permissions, principal)
+            return bool(record.arguments.get("principal") == principal and (allowed is None or record.target in allowed))
 
         @server.tool_registry.tool(description=GET_APPROVAL_STATUS_DESC)
         def get_approval_status(

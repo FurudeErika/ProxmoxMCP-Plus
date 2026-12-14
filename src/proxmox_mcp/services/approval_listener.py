@@ -1,6 +1,6 @@
 """Approval page: loopback HTML listener, no JavaScript.
 
-Approve needs the form nonce and the password; deny needs only the nonce.
+The operator authenticates on every page and decision; decisions also need the form nonce.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "lede": "High-risk operations requested by an MCP client. Nothing runs until you approve it here.",
         "reload": "Reload", "empty": "Nothing is waiting for approval.", "recent": "Recent decisions",
         "target": "target {target}", "on": "on {target}", "expires": "Expires {when}",
-        "password": "Approval password", "approve": "Approve and run", "deny": "Deny",
+        "approve": "Approve and run", "deny": "Deny",
         "executed_notice": "Approved and executed: {tool}.", "denied_notice": "Denied: {tool}. Nothing was run.",
         "ended_notice": "{tool} ended as {state}: {detail}", "see_recent": "see recent decisions",
         "invalid_form": "Unknown request or invalid approval form",
@@ -53,7 +53,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "lede": "Hochrisiko-Aktionen, die ein MCP-Client angefordert hat. Nichts läuft, bevor du es hier freigibst.",
         "reload": "Neu laden", "empty": "Nichts wartet auf Freigabe.", "recent": "Letzte Entscheidungen",
         "target": "Ziel {target}", "on": "auf {target}", "expires": "Läuft ab {when}",
-        "password": "Freigabe-Passwort", "approve": "Freigeben und ausführen", "deny": "Ablehnen",
+        "approve": "Freigeben und ausführen", "deny": "Ablehnen",
         "executed_notice": "Freigegeben und ausgeführt: {tool}.",
         "denied_notice": "Abgelehnt: {tool}. Es wurde nichts ausgeführt.",
         "ended_notice": "{tool} endete als {state}: {detail}", "see_recent": "siehe letzte Entscheidungen",
@@ -103,11 +103,6 @@ SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-he
 @keyframes drain{from{transform:scaleX(var(--from,1))}to{transform:scaleX(0)}}
 .meta{font-size:12px;color:var(--muted);margin:0 0 14px}
 form{display:flex;gap:8px;flex-wrap:wrap}
-input[type=password]{flex:1 1 220px;min-width:0;font:inherit;color:inherit;background:var(--bg);
-border:1px solid var(--line);border-radius:10px;padding:9px 12px;transition:border-color .15s var(--ease),
-box-shadow .15s var(--ease)}
-input[type=password]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,
-var(--accent) 22%,transparent)}
 button{font:inherit;font-weight:550;border-radius:10px;padding:9px 16px;cursor:pointer;border:1px solid transparent;
 transition:transform .16s var(--ease),background-color .15s var(--ease),opacity .15s var(--ease)}
 button:active{transform:scale(.97)}
@@ -153,9 +148,8 @@ def _pending_card(record: ApprovalRecord, now: float, language: str) -> tuple[st
 <form method="post" action="/decide" autocomplete="off">
 <input type="hidden" name="operation_id" value="{esc(record.operation_id)}">
 <input type="hidden" name="nonce" value="{esc(record.nonce)}">
-<input type="password" name="password" placeholder="{esc(t["password"])}" aria-label="{esc(t["password"])}" required>
 <button class="approve" type="submit" name="decision" value="approve">{esc(t["approve"])}</button>
-<button class="deny" type="submit" name="decision" value="deny" formnovalidate>{esc(t["deny"])}</button>
+<button class="deny" type="submit" name="decision" value="deny">{esc(t["deny"])}</button>
 </form>
 </section>"""
     return card, css
@@ -237,6 +231,8 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
+        if status == 401:
+            self.send_header("WWW-Authenticate", 'Basic realm="Proxmox MCP Approval", charset="UTF-8"')
         if location:
             self.send_header("Location", location)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -255,12 +251,35 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
         self._send(421, "Misdirected request")
         return False
 
+    def _authenticate(self) -> bool:
+        header = self.headers.get("Authorization", "")
+        scheme, _, encoded = header.partition(" ")
+        if scheme.lower() != "basic" or not encoded or len(encoded) > MAX_FORM_BYTES:
+            self._send(401, "Operator authentication required")
+            return False
+        try:
+            user, separator, password = base64.b64decode(encoded, validate=True).decode("utf-8").partition(":")
+        except ValueError:
+            self._send(401, "Invalid operator credentials")
+            return False
+        if not separator or user != "operator":
+            self._send(401, "Invalid operator credentials")
+            return False
+        try:
+            self.gate.check(password)
+        except ApprovalPasswordError as exc:
+            self._send(401, _text(self.language, exc.key, **exc.params))
+            return False
+        return True
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._host_allowed():
             return
         url = urlsplit(self.path)
         if url.path != "/":
             self._send(404, "Not found")
+            return
+        if not self._authenticate():
             return
         operation_id = parse_qs(url.query).get("op", [""])[0]
         record = self.store.get(operation_id) if operation_id else None
@@ -282,14 +301,14 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
         if not 0 <= length <= MAX_FORM_BYTES:
             self._send(413, "Request too large")
             return
+        if not self._authenticate():
+            return
         form = parse_qs(self.rfile.read(length).decode("utf-8", errors="replace"))
         operation_id = form.get("operation_id", [""])[0]
         nonce = form.get("nonce", [""])[0]
         decision = form.get("decision", [""])[0]
         try:
             if decision == "approve":
-                # Before claim: a wrong password must not consume the request.
-                self.gate.check(form.get("password", [""])[0])
                 record = self.store.claim(operation_id, nonce, approve=True)
                 try:
                     self.execute(record)
@@ -301,7 +320,7 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
                 raise ApprovalError("Unknown decision", key="unknown_decision")
         except ApprovalError as exc:
             message = _text(self.language, exc.key, **exc.params)
-            self._page(403 if isinstance(exc, ApprovalPasswordError) else 400, message, "bad")
+            self._page(400, message, "bad")
             return
         self._send(303, location=f"/?op={record.operation_id}")
 

@@ -246,14 +246,20 @@ async def test_retry_of_high_risk_job_is_queued_and_rechecked(server: ProxmoxMCP
 @pytest.mark.asyncio
 async def test_reconcile_positional_job_id_is_summarised(server: ProxmoxMCPServer,
                                                         monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server.target_job_stores["default"], "get_job",
-                        lambda job_id: {"tool_name": "delete_vm", "summary": f"job {job_id}"})
+    def get_job(job_id: str) -> dict[str, str]:
+        assert job_id == "job-9"
+        return {"tool_name": "delete_vm", "summary": f"job {job_id}"}
+
+    monkeypatch.setattr(server.target_job_stores["default"], "get_job", get_job)
+    monkeypatch.setattr(JobsTools, "reconcile_job", lambda self, job_id: [] if job_id == "job-9" else None)
     toolset = server.target_tools(None)
     response = server.approvals.queue(
         tool_name="reconcile_job", target="default", principal="_local", toolset=toolset,
         handler=toolset.jobs_tools.reconcile_job, args=("job-9",), kwargs={}, now=0.0,
     )
-    assert "Original summary: job job-9" in json.loads(response[0].text)["data"]["summary"]
+    data = json.loads(response[0].text)["data"]
+    assert "Original summary: job job-9" in data["summary"]
+    assert _approve(server, data["operation_id"]).state == EXECUTED
 
 
 # --- fail-closed paths -----------------------------------------------------------
@@ -346,7 +352,7 @@ def test_server_start_binds_listener_and_close_releases_it(tmp_path: Path, monke
     monkeypatch.setattr("signal.signal", lambda *args: None)
     server.start()
     assert seen["address"][1] == server.config.approval.port
-    assert seen["response"].startswith(b"HTTP/1.0 200")
+    assert seen["response"].startswith(b"HTTP/1.0 401")
     with pytest.raises(OSError):
         socket.create_connection(seen["address"], timeout=1).close()
 
@@ -417,3 +423,13 @@ def test_private_methods_cannot_be_queued() -> None:
     toolset = SimpleNamespace(vm_tools=Tools())
     with pytest.raises(ValueError, match="cannot be queued"):
         approval_flow.handler_path(toolset, toolset.vm_tools._hidden)
+
+@pytest.mark.asyncio
+async def test_status_tools_hide_other_principals_on_same_target(server: ProxmoxMCPServer) -> None:
+    record = server.approvals.store.submit(
+        target="default", tool_name="delete_vm", arguments={"principal": "other-client"},
+        display_summary="private request", ttl_seconds=60,
+    )
+    status = await _call(server, "get_approval_status", {"operation_id": record.operation_id})
+    assert status.isError
+    assert _payload(await _call(server, "list_pending_approvals", {})) == {"pending": []}

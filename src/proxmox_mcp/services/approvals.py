@@ -235,10 +235,14 @@ class ApprovalStore:
             if row["state"] != PENDING:
                 raise ApprovalError(f"This request was already decided: {row['state']}", key="decided",
                                     state=str(row["state"]))
-            self._conn.execute(
-                "UPDATE approval_requests SET state = ?, decided_at = ? WHERE operation_id = ? AND state = ?",
-                (target_state, self._clock(), operation_id, PENDING),
+            now = self._clock()
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET state = ?, decided_at = ? "
+                "WHERE operation_id = ? AND state = ? AND expires_at > ?",
+                (target_state, now, operation_id, PENDING, now),
             )
+            if cursor.rowcount != 1:
+                raise ApprovalError("This request was already decided: expired", key="decided", state=EXPIRED)
             claimed = self._conn.execute(
                 "SELECT * FROM approval_requests WHERE operation_id = ?", (operation_id,)
             ).fetchone()

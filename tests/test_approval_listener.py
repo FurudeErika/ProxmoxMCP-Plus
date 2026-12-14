@@ -28,6 +28,10 @@ from proxmox_mcp.services.approvals import (
 PASSWORD = "correct horse battery"
 
 
+def operator_auth(password: str = PASSWORD) -> str:
+    return "Basic " + base64.b64encode(f"operator:{password}".encode()).decode()
+
+
 class Harness:
     def __init__(self, tmp_path: Any, host: str = "127.0.0.1") -> None:
         self.store = ApprovalStore(str(tmp_path / "approvals.sqlite3"))
@@ -53,6 +57,7 @@ class Harness:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         payload = urlencode(body).encode() if body is not None else None
         sent = {"Host": f"127.0.0.1:{self.port}", "Content-Type": "application/x-www-form-urlencoded"}
+        sent["Authorization"] = operator_auth()
         sent.update(headers or {})
         connection.request(method, path, body=payload, headers=sent)
         response = connection.getresponse()
@@ -62,8 +67,8 @@ class Harness:
 
     def decide(self, record: ApprovalRecord, decision: str, password: str = PASSWORD) -> http.client.HTTPResponse:
         return self.request("POST", "/decide", {
-            "operation_id": record.operation_id, "nonce": record.nonce, "decision": decision, "password": password,
-        })
+            "operation_id": record.operation_id, "nonce": record.nonce, "decision": decision,
+        }, headers={"Authorization": operator_auth(password) if password else ""})
 
     def close(self) -> None:
         self.listener.close()
@@ -97,7 +102,7 @@ def test_pending_card_shows_escaped_summary_and_form(harness: Harness) -> None:
     assert "&lt;script&gt;" in text and "<script>alert" not in text
     assert "line two" in text
     assert record.nonce in text  # the nonce lives only in this form
-    assert 'value="approve"' in text and "formnovalidate" in text
+    assert 'value="approve"' in text and 'value="deny"' in text
 
 
 def test_approve_runs_once_and_shows_outcome(harness: Harness) -> None:
@@ -118,15 +123,17 @@ def test_approve_runs_once_and_shows_outcome(harness: Harness) -> None:
 def test_wrong_password_keeps_request_pending(harness: Harness) -> None:
     record = harness.submit()
     response = harness.decide(record, "approve", password="not the password")
-    assert response.status == 403
+    assert response.status == 401
     assert "Wrong approval password" in response.text  # type: ignore[attr-defined]
     assert harness.store.get(record.operation_id).state == PENDING
     assert harness.executed == []
 
 
-def test_deny_needs_no_password(harness: Harness) -> None:
+def test_deny_requires_operator_authentication(harness: Harness) -> None:
     record = harness.submit()
-    response = harness.decide(record, "deny", password="")
+    assert harness.decide(record, "deny", password="").status == 401
+    assert harness.store.get(record.operation_id).state == PENDING
+    response = harness.decide(record, "deny")
     assert response.status == 303
     assert harness.store.get(record.operation_id).state == DENIED
     page = harness.request("GET", f"/?op={record.operation_id}").text  # type: ignore[attr-defined]
@@ -242,11 +249,13 @@ def test_german_page_and_messages(tmp_path: Any) -> None:
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         connection.request("POST", "/decide", body=urlencode({
             "operation_id": record.operation_id, "nonce": record.nonce, "decision": "approve", "password": "falsch",
-        }), headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/x-www-form-urlencoded"})
+        }), headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/x-www-form-urlencoded",
+                    "Authorization": operator_auth("falsch")})
         page = connection.getresponse().read().decode()
         connection.close()
-        assert '<html lang="de">' in page
         assert "Falsches Freigabe-Passwort" in page
+        page, _ = render_page(store, language="de")
+        assert '<html lang="de">' in page
         assert "Freigeben und ausführen" in page and "Ablehnen" in page and "Ziel lab" in page
         assert '<span class="state muted">abgelehnt</span>' in page
         store.claim(record.operation_id, record.nonce, approve=False)
@@ -261,3 +270,17 @@ def test_german_state_names_in_messages() -> None:
     assert listener_module._text("de", "decided", state="expired") == \
         "Über diese Anfrage ist schon entschieden: abgelaufen"
     assert listener_module._text("en", "decided", state="expired") == "This request was already decided: expired"
+
+
+def test_overview_requires_operator_authentication(harness: Harness) -> None:
+    record = harness.submit()
+    response = harness.request("GET", "/", headers={"Authorization": ""})
+    assert response.status == 401
+    assert record.nonce not in response.text
+
+
+@pytest.mark.parametrize("header", ["Basic !!!", "Basic " + base64.b64encode(b"operator").decode(), "Basic " + base64.b64encode(b"other:password").decode()])
+def test_overview_rejects_invalid_operator_credentials(harness: Harness, header: str) -> None:
+    response = harness.request("GET", "/", headers={"Authorization": header})
+    assert response.status == 401
+    assert response.getheader("WWW-Authenticate").startswith("Basic ")

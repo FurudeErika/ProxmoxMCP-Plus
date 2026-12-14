@@ -160,9 +160,12 @@ class ApprovalRuntime:
         target = server.target_registry.resolve(record.target)
         if target.readonly:
             raise ValueError(f"Target '{target.name}' is configured read-only")
+        handler = resolve_handler(server.target_tools(target.name), payload["handler"])
+        args, kwargs = list(payload["args"]), dict(payload["kwargs"])
+        bound = inspect.signature(handler).bind(*args, **kwargs)
         operations = [record.tool_name]
         if record.tool_name in JOB_TOOLS:
-            job = server.target_job_stores[target.name].get_job(str(payload["kwargs"].get("job_id", "")))
+            job = server.target_job_stores[target.name].get_job(str(bound.arguments["job_id"]))
             operations.append(str(job.get("tool_name") or ""))
         for operation in operations:
             if not server.tool_exposure_policy.allows(operation):
@@ -171,9 +174,7 @@ class ApprovalRuntime:
             decision = server.target_command_policies[target.name].evaluate_operation(operation)
             if not decision.allowed and decision.code != OP_POLICY_APPROVAL_QUEUED:
                 raise ValueError(decision.message)
-        handler = resolve_handler(server.target_tools(target.name), payload["handler"])
-        args, kwargs = list(payload["args"]), dict(payload["kwargs"])
-        validate_resource_arguments(inspect.signature(handler).bind(*args, **kwargs).arguments)
+        validate_resource_arguments(bound.arguments)
         return lambda: handler(*args, **kwargs)
 
     def execute(self, record: ApprovalRecord) -> None:

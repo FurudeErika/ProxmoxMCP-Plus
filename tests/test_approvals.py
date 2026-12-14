@@ -373,3 +373,16 @@ def test_hash_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
         answers = iter([first, second])
         with pytest.raises(SystemExit, match=message):
             approval_hash.main()
+
+
+def test_claim_rechecks_expiry_inside_transaction(store: ApprovalStore, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = store.submit(target="lab", tool_name="delete_vm", arguments={}, display_summary="Test", ttl_seconds=30)
+    expire_due = store._expire_due
+
+    def expire_then_advance() -> None:
+        expire_due()
+        clock.now = record.expires_at
+
+    monkeypatch.setattr(store, "_expire_due", expire_then_advance)
+    with pytest.raises(ApprovalError):
+        store.claim(record.operation_id, record.nonce, approve=True)
