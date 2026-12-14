@@ -3,7 +3,7 @@ from typing import List, Dict, Optional, Any
 import json
 from urllib.parse import urlsplit
 from mcp.types import TextContent as Content
-from proxmox_mcp.tools.base import ProxmoxTool, InventoryList, completeness_content, _log_safe
+from proxmox_mcp.tools.base import ProxmoxTool, InventoryList, completeness_content, is_shared_storage, _log_safe
 
 
 def _as_list(maybe: Any) -> List:
@@ -53,6 +53,8 @@ class ISOTools(ProxmoxTool):
     ) -> List[Dict]:
         """Get storage content filtered by type across nodes/storages."""
         results = InventoryList()
+        read_shared: set = set()
+        shared_failed: Dict[str, List[str]] = {}
         try:
             nodes = _as_list(self.proxmox.nodes.get())
         except Exception as e:
@@ -87,6 +89,11 @@ class ISOTools(ProxmoxTool):
                 if content_type not in content_types:
                     continue
 
+                # A shared storage is listed by every node; read it from the first one that answers.
+                shared = is_shared_storage(s)
+                if shared and storage_name in read_shared:
+                    continue
+
                 try:
                     content = _as_list(
                         self.proxmox.nodes(node_name).storage(storage_name).content.get(
@@ -97,8 +104,16 @@ class ISOTools(ProxmoxTool):
                         item["_node"] = node_name
                         item["_storage"] = storage_name
                         results.append(item)
+                    if shared:
+                        read_shared.add(storage_name)
+                        # Another node answered, so an earlier failure no longer leaves a gap.
+                        for earlier in shared_failed.pop(storage_name, ()):
+                            results.warnings.remove(earlier)
                 except Exception as error:
-                    results.warnings.append(_log_safe(storage_name) + ": " + _log_safe(error))
+                    warning = _log_safe(storage_name) + ": " + _log_safe(error)
+                    results.warnings.append(warning)
+                    if shared:
+                        shared_failed.setdefault(storage_name, []).append(warning)
 
         if not results and results.warnings:
             raise RuntimeError("Storage content inventory is unavailable: " + "; ".join(results.warnings))

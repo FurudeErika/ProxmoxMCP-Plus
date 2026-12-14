@@ -30,6 +30,17 @@ class InventoryList(list):
         self.warnings: list[str] = []
 
 
+def is_shared_storage(storage: Any) -> bool:
+    """True when a ``/nodes/{node}/storage`` row is flagged ``shared``.
+
+    A shared storage is listed under every node of the cluster and shows the same
+    volumes from each of them, so an inventory that walks the nodes must read it once.
+    """
+    if not isinstance(storage, dict):
+        return False
+    return str(storage.get("shared", 0)).strip().lower() in {"1", "true"}
+
+
 def completeness_content(warnings: list[str]) -> list[Content]:
     if not warnings:
         return []
