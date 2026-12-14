@@ -295,6 +295,15 @@ inspect Proxmox tasks and the guest's current node before considering another ca
 - `previous_upids` records earlier Proxmox task IDs after retries.
 - `audit_log` stores creation, polling, retry, and cancellation events for operator review.
 
+## Approval Tools
+
+Registered only when `command_policy.high_risk_mode` is `"approval"` and `approval.enabled` is true. See [Approval queue](../approval-queue.md).
+
+| Tool | Mode | Required Inputs | Optional Inputs | Prerequisites | Common Failures |
+| --- | --- | --- | --- | --- | --- |
+| `get_approval_status` | Read-only | `operation_id` | none | operation was queued for a target the client may use | unknown `operation_id` |
+| `list_pending_approvals` | Read-only | none | none | approval queue enabled | none; returns only targets the client may use |
+
 ## Storage and Cluster Tools
 
 | Tool | Mode | Required Inputs | Optional Inputs | Prerequisites | Common Failures |

@@ -16,6 +16,8 @@ their additional approval requirement. `high_risk_mode=enforce` activates operat
 restrictions, and `high_risk_require_approval_token` requires the configured
 high-risk token. The default high-risk mode remains `audit_only` for compatibility.
 Set both modes explicitly for remote production deployments.
+`high_risk_mode=approval` queues high-risk operations for out-of-band human
+approval instead; see [approval-queue.md](approval-queue.md).
 
 Approval tokens can be passed as MCP arguments. For direct OpenAPI job control,
 prefer the `X-Approval-Token` header; reconciliation also accepts a JSON body. Legacy

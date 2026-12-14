@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from mcp.types import ToolAnnotations
 
+# Registered only when the out-of-band approval queue is enabled.
+APPROVAL_TOOLS = frozenset({"get_approval_status", "list_pending_approvals"})
+
 BUILTIN_TOOL_NAMES = frozenset(
     {
         "list_targets",
@@ -42,6 +45,8 @@ BUILTIN_TOOL_NAMES = frozenset(
         "cancel_job",
         "retry_job",
         "reconcile_job",
+        "get_approval_status",
+        "list_pending_approvals",
         "get_containers",
         "preflight_container_migration",
         "start_container",
@@ -117,6 +122,8 @@ BUILTIN_TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "list_jobs": _read_only(open_world=False),
     "get_job": _read_only(),
     "poll_job": _read_only(),
+    "get_approval_status": _read_only(open_world=False),
+    "list_pending_approvals": _read_only(open_world=False),
     "get_containers": _read_only(),
     "preflight_container_migration": _read_only(),
     "get_container_config": _read_only(),

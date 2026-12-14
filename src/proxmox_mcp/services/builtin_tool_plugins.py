@@ -75,6 +75,8 @@ from proxmox_mcp.tools.definitions import (
     UPDATE_CONTAINER_SSH_KEYS_DESC,
     UPDATE_VM_CONFIG_DESC,
     UPDATE_VM_RESOURCES_DESC,
+    GET_APPROVAL_STATUS_DESC,
+    LIST_PENDING_APPROVALS_DESC,
 )
 from proxmox_mcp.security.access import client_principal, permitted_targets
 from proxmox_mcp.tools.base import ProxmoxTool
@@ -254,6 +256,35 @@ class JobsToolsPlugin(RegistryPluginBase):
             return self._wrap_sync(server, "retry_job", lambda ts: ts.jobs_tools.retry_job)(
                 job_id=job_id, approval_token=approval_token, target=target
             )
+
+
+class ApprovalToolsPlugin(RegistryPluginBase):
+    """Approval status tools; registered only when approvals are enabled."""
+
+    def register(self, server: Any) -> None:
+        runtime = getattr(server, "approvals", None)
+        if runtime is None:
+            return
+
+        def visible(record: Any) -> bool:
+            principal = client_principal(server.config.mcp.transport)
+            allowed = permitted_targets(server.config.mcp.client_permissions, principal)
+            return bool(record.arguments.get("principal") == principal and (allowed is None or record.target in allowed))
+
+        @server.tool_registry.tool(description=GET_APPROVAL_STATUS_DESC)
+        def get_approval_status(
+            operation_id: Annotated[str, Field(description="operation_id returned when the operation was queued")],
+        ) -> Any:
+            record = runtime.store.get(operation_id)
+            if record is None or not visible(record):
+                raise ValueError("Unknown approval operation_id")
+            return record.public_view(time.time())
+
+        @server.tool_registry.tool(description=LIST_PENDING_APPROVALS_DESC)
+        def list_pending_approvals() -> Any:
+            now = time.time()
+            pending = runtime.store.list_requests(states={"pending"})
+            return {"pending": [record.public_view(now) for record in pending if visible(record)]}
 
 
 class VMToolsPlugin(RegistryPluginBase):

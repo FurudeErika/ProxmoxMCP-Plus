@@ -47,6 +47,7 @@ setup(
         "console_scripts": [
             "proxmox-mcp=proxmox_mcp.server:main",
             "proxmox-mcp-plus=proxmox_mcp.server:main",
+            "proxmox-mcp-approval-hash=proxmox_mcp.approval_hash:main",
         ],
     },
     author="Kevin",

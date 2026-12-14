@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from proxmox_mcp.openapi_proxy import RateLimitMiddleware
 from proxmox_mcp.services.builtin_tool_plugins import (
+    ApprovalToolsPlugin,
     BackupToolsPlugin,
     ContainerToolsPlugin,
     CoreToolsPlugin,
@@ -53,6 +54,7 @@ def test_manifest_declares_all_registered_tools():
     )
     fake_server = SimpleNamespace(
         mcp=fake_mcp,
+        approvals=Mock(),
         proxmox_managers={},
         tool_registry=tool_registry,
         config=SimpleNamespace(ssh=SimpleNamespace(user="root", allow_node_commands=True)),
@@ -61,6 +63,7 @@ def test_manifest_declares_all_registered_tools():
     for plugin in (
         CoreToolsPlugin(),
         JobsToolsPlugin(),
+        ApprovalToolsPlugin(),
         VMToolsPlugin(),
         ContainerToolsPlugin(),
         SnapshotToolsPlugin(),

@@ -1,6 +1,8 @@
 import ast
 from pathlib import Path
 
+from proxmox_mcp.services.tool_registry import TARGETLESS_TOOLS
+
 
 PLUGIN = Path(__file__).parents[1] / "src/proxmox_mcp/services/builtin_tool_plugins.py"
 
@@ -13,7 +15,7 @@ def test_every_operational_tool_accepts_optional_target():
             continue
         if not any(isinstance(dec, ast.Call) and getattr(dec.func, "attr", "") == "tool" for dec in node.decorator_list):
             continue
-        if node.name == "list_targets":
+        if node.name in TARGETLESS_TOOLS:
             continue
         tools.append(node)
     assert tools
