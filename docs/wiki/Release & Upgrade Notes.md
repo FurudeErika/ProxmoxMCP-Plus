@@ -18,6 +18,11 @@ Use this page to track version-level behavior changes, upgrade steps, and rollba
 
 ## Release History
 
+### Version `0.8.1`
+
+- VM commands explicitly classified as high risk can now be approved on the operator page. Version 0.8.0 refused these calls. Default classifications stay the same.
+- See [v0.8.1 notes](../releases/v0.8.1.md) and [VM command approval](../approval-queue.md#vm-commands).
+
 ### Version `0.8.0`
 
 - Adds an optional, independently authenticated approval queue for high-risk operations. Existing configurations retain their current behavior.
