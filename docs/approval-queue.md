@@ -60,8 +60,24 @@ re-run; check Proxmox by hand.
 OpenAPI proxy only queues them (HTTP 202, `status: approval_required`); the MCP
 server process owns the page and executes.
 
-## Limits (v1)
+## VM commands
 
-- `execute_vm_command` (async) is refused, not queued, if listed as high risk.
-- `approval_token` is ignored in approval mode, and combining approval mode with
-  `high_risk_require_approval_token` is rejected.
+Starting in 0.8.1, add `execute_vm_command` to the target's
+`command_policy.high_risk_operations` list to require a human decision for
+Guest Agent and SSH commands. Keep the other entries you want to protect.
+Setting this list replaces the defaults. VM commands are outside the default list.
+
+The server checks the command policy before queueing and again when the operator
+approves. SSH still requires a full allowlist match in allowlist mode and a
+configured VM SSH profile. Review the target, node, VM ID, guest OS, transport
+and every numbered line on the operator page. Each line is JSON-quoted so
+whitespace, escapes and empty lines are visible. The original command runs
+unchanged. The server rejects commands that would need redaction in the review.
+Keep secrets out of commands and protect the SQLite database and its backups,
+which contain the execution arguments.
+
+The queue discards `approval_token`. If the target independently requires a
+command token (`require_approval_token: true`), VM commands that also require
+out-of-band approval are refused before queueing. Other commands keep their
+configured token checks. Combining approval mode with
+`high_risk_require_approval_token` is rejected.

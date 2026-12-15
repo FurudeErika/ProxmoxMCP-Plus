@@ -5,6 +5,7 @@ restarts and can be queued by the OpenAPI proxy; only the server executes.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from typing import Any, Callable, Optional
@@ -15,6 +16,7 @@ from proxmox_mcp.models.tooling import ToolResult, result_succeeded
 from proxmox_mcp.security.access import authorize_client
 from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED
 from proxmox_mcp.security.resources import validate_guest_id, validate_segment
+from proxmox_mcp.security.sanitization import sanitize_string
 
 from .approval_listener import ApprovalListener
 from .approvals import ApprovalRecord, ApprovalStore, PasswordGate
@@ -66,7 +68,19 @@ def build_summary(tool_name: str, target: str, handler: Callable[..., Any], args
     bound = inspect.signature(handler).bind(*args, **kwargs)
     bound.apply_defaults()
     lines = [f"Tool: {tool_name}", f"Target: {target}", *(extra or [])]
-    lines += [f"{name}: {_format_value(value)}" for name, value in bound.arguments.items() if name != "approval_token"]
+    for name, value in bound.arguments.items():
+        if name == "approval_token":
+            continue
+        if tool_name == "execute_vm_command" and name == "command":
+            # Preserve empty lines, whitespace and control characters in the review.
+            lines.append("command:")
+            for number, line in enumerate(value.split("\n"), start=1):
+                rendered = json.dumps(line)
+                if sanitize_string(line) != line.replace("\r", "") or sanitize_string(rendered) != rendered:
+                    raise ValueError("Cannot approve a command with redacted content")
+                lines.append(f"    {number} | {rendered}")
+        else:
+            lines.append(f"{name}: {_format_value(value)}")
     return "\n".join(lines)
 
 
@@ -137,6 +151,18 @@ class ApprovalRuntime:
 
     def queue(self, *, tool_name: str, target: str, principal: str, toolset: Any, handler: Callable[..., Any],
               args: tuple[Any, ...], kwargs: dict[str, Any], now: float) -> list[TextContent]:
+        if tool_name == "execute_vm_command":
+            # VM calls pass the token positionally. Bind before stripping it and
+            # freeze the selected OS and transport even if defaults change later.
+            bound = inspect.signature(handler).bind(*args, **kwargs)
+            bound.apply_defaults()
+            args, kwargs = (), bound.arguments
+            # The handler checks this policy again at execution, without a token.
+            decision = self.server.target_command_policies[target].evaluate(
+                kwargs["command"], full_match_allow_patterns=kwargs["transport"] == "ssh",
+            )
+            if not decision.allowed:
+                raise ValueError(decision.message)
         kwargs = {key: value for key, value in kwargs.items() if key != "approval_token"}
         extra = None
         if tool_name in JOB_TOOLS:
@@ -180,6 +206,9 @@ class ApprovalRuntime:
     def execute(self, record: ApprovalRecord) -> None:
         try:
             result = self._recheck(record)()
+            if inspect.iscoroutine(result):
+                # The HTTP decision runs in a dedicated thread without an event loop.
+                result = asyncio.run(result)
         except Exception as exc:  # noqa: BLE001 - recorded for the operator and the polling client
             self.store.finish(record.operation_id, succeeded=False, error=f"{type(exc).__name__}: {exc}")
             return

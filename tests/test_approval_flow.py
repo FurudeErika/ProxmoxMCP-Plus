@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from mcp.types import CallToolRequest, TextContent
@@ -24,6 +25,7 @@ from proxmox_mcp.services.approvals import (
     FAILED,
     PENDING,
     UNKNOWN,
+    ApprovalError,
     ApprovalStore,
     canonical_arguments,
     hash_password,
@@ -277,16 +279,93 @@ async def test_queue_mode_without_runtime_refuses(server: ProxmoxMCPServer, dele
     assert deleted == []
 
 
+@pytest.fixture()
+def vm_approval_server(tmp_path: Path) -> Any:
+    instance = _create_server(tmp_path, command_policy={
+        "high_risk_mode": "approval", "high_risk_operations": ["execute_vm_command"],
+        "mode": "allowlist", "allow_patterns": ["id"],
+    }, vm_ssh={"100": {"host": "vm.example", "user": "operator", "key_file": "key",
+                       "known_hosts_file": "known_hosts"}})
+    console = instance.vm_tools.console_manager
+    console.execute_command = AsyncMock(return_value={"success": True, "output": "guest"})
+    console.execute_ssh_command = AsyncMock(return_value={"success": True, "output": "ssh"})
+    yield instance
+    instance.close()
+
+
 @pytest.mark.asyncio
-async def test_async_command_tools_fail_closed(tmp_path: Path) -> None:
-    server = _create_server(tmp_path, command_policy={
-        "high_risk_mode": "approval", "high_risk_operations": ["execute_vm_command"], "mode": "audit_only",
+@pytest.mark.parametrize("transport", ["guest_agent", "ssh"])
+async def test_vm_approval_runs_only_the_reviewed_command(vm_approval_server: ProxmoxMCPServer,
+                                                        transport: str) -> None:
+    server = vm_approval_server
+    console = server.vm_tools.console_manager
+    command = "id" if transport == "ssh" else "id\nwhoami\n"
+    args = {"node": "pve1", "vmid": "100", "command": command, "transport": transport,
+            "approval_token": "never-store-this"}
+    data = _payload(await _call(server, "execute_vm_command", args))["data"]
+    operation_id = data["operation_id"]
+    record = server.approvals.store.get(operation_id)
+    assert record.state == PENDING and record.nonce not in json.dumps(data)
+    assert "never-store-this" not in record.canonical_args + record.display_summary
+    assert "approval_token" not in record.canonical_args
+    assert f"transport: {transport}" in record.display_summary
+    assert '1 | "id"' in record.display_summary
+    if transport == "guest_agent":
+        assert '2 | "whoami"\n    3 | ""' in record.display_summary
+    console.execute_command.assert_not_called()
+    console.execute_ssh_command.assert_not_called()
+    args["command"] = "changed"
+    # The HTTP listener runs approval in its own request thread.
+    final = await asyncio.to_thread(_approve, server, operation_id)
+    assert final.state == EXECUTED, final.error
+    with pytest.raises(ApprovalError, match="already decided"):
+        server.approvals.store.claim(operation_id, record.nonce, approve=True)
+    if transport == "ssh":
+        console.execute_ssh_command.assert_awaited_once_with("pve1", "100", command, server.vm_tools.vm_ssh["100"])
+        console.execute_command.assert_not_called()
+    else:
+        console.execute_command.assert_awaited_once_with("pve1", "100", command, guest_os="posix")
+        console.execute_ssh_command.assert_not_called()
+    status = _payload(await _call(server, "get_approval_status", {"operation_id": operation_id}))
+    assert status["state"] == EXECUTED and json.loads(status["result"][1]["text"])["success"]
+
+
+@pytest.mark.asyncio
+async def test_vm_approval_denial_and_policy_change(vm_approval_server: ProxmoxMCPServer) -> None:
+    server = vm_approval_server
+    args = {"node": "pve1", "vmid": "100", "command": "id"}
+    first, second = [_payload(await _call(server, "execute_vm_command", args))["data"]["operation_id"]
+                     for _ in range(2)]
+    store = server.approvals.store
+    store.claim(first, store.get(first).nonce, approve=False)
+    with pytest.raises(ApprovalError, match="denied"):
+        store.claim(first, store.get(first).nonce, approve=True)
+    server.target_command_policies["default"].allow_patterns.clear()
+    final = await asyncio.to_thread(_approve, server, second)
+    assert final.state == FAILED and "CMD_POLICY_NOT_ALLOWLISTED" in final.result_json
+    server.vm_tools.console_manager.execute_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command,reason", [
+    ("id extra", "allowlisted"), ("id password=hidden", "redacted"), ("id", "token"),
+])
+async def test_vm_approval_rejects_unreviewable_or_disallowed_calls(
+    vm_approval_server: ProxmoxMCPServer, command: str, reason: str,
+) -> None:
+    server = vm_approval_server
+    policy = server.target_command_policies["default"].config
+    if reason == "token":
+        policy.require_approval_token = True
+        policy.approval_token = "existing"
+    result = await _call(server, "execute_vm_command", {
+        "node": "pve1", "vmid": "100", "command": command, "approval_token": "existing",
+        "transport": "ssh" if reason == "allowlisted" else "guest_agent",
     })
-    try:
-        result = await _call(server, "execute_vm_command", {"node": "pve1", "vmid": "100", "command": "id"})
-        assert result.isError and "does not support the approval queue yet" in result.content[0].text
-    finally:
-        server.close()
+    assert result.isError and reason in result.content[0].text
+    assert server.approvals.store.list_requests() == []
+    server.vm_tools.console_manager.execute_command.assert_not_called()
+    server.vm_tools.console_manager.execute_ssh_command.assert_not_called()
 
 
 @pytest.mark.asyncio
