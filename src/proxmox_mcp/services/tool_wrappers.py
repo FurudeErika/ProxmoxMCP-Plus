@@ -1,7 +1,12 @@
 """Target-aware tool execution, authorization and outcome metrics."""
 from __future__ import annotations
+
 import time
+from functools import partial
 from typing import Any, Awaitable, Callable
+
+import anyio
+
 from proxmox_mcp.services.tool_registry import ToolRegistryPlugin, approval_context
 from proxmox_mcp.models.tooling import result_succeeded, result_status
 from proxmox_mcp.security.access import authorize_client, client_principal
@@ -169,18 +174,24 @@ class RegistryPluginBase(ToolRegistryPlugin):
                         f"Target '{resolved_target.name}' is configured read-only; "
                         f"tool '{tool_name}' is not permitted"
                     )
-                if self._enforce_operation_policy(
+                needs_approval = self._enforce_operation_policy(
                     server,
                     tool_name,
                     approval_token if isinstance(approval_token, str) else None,
                     high_risk=high_risk,
                     resolved_target=resolved_target,
-                ):
-                    # Async command tools: follow-up. Fail closed until then.
-                    raise ValueError(f"Tool '{tool_name}' does not support the approval queue yet")
+                )
                 toolset = server.target_tools(resolved_target.name)
                 handler = handler_factory(toolset)
-                result = await handler(*args, **kwargs)
+                if needs_approval:
+                    # SQLite writes can block behind another approver or the proxy.
+                    result = await anyio.to_thread.run_sync(partial(
+                        server.approvals.queue, tool_name=tool_name, target=resolved_target.name,
+                        principal=client_principal(server.config.mcp.transport), toolset=toolset,
+                        handler=handler, args=args, kwargs=kwargs, now=time.time(),
+                    ))
+                else:
+                    result = await handler(*args, **kwargs)
                 success = result_succeeded(result)
                 outcome = result_status(result)
                 return result
