@@ -9,6 +9,11 @@ from proxmoxer.core import ResourceException
 from concurrent.futures import ThreadPoolExecutor
 from mcp.types import TextContent as Content
 from proxmox_mcp.models import ToolResult
+from proxmox_mcp.security.command_policy import (
+    KEY_MANAGEMENT_OPERATION, OP_POLICY_APPROVAL_QUEUED, approved_operation,
+)
+from proxmox_mcp.security.resources import validate_segment, validate_guest_id
+from proxmox_mcp.security.ssh_keys import validate_container_ssh_keys
 from .base import ProxmoxTool, _log_safe, InventoryList, completeness_content
 from ._delete_authorisation import _can_delete_guest
 from .console.container_manager import ContainerConsoleManager
@@ -1065,6 +1070,8 @@ class ContainerTools(ProxmoxTool):
         public_keys: str,
         mode: str = "append",
         approval_token: Optional[str] = None,
+        *,
+        confirm_replace: bool = False,
     ) -> List[Content]:
         """Inject or replace SSH authorized_keys for root in an LXC container.
 
@@ -1076,7 +1083,6 @@ class ContainerTools(ProxmoxTool):
             public_keys: Newline-separated public key(s) to authorize.
             mode:        'append' (default) or 'replace'.
         """
-        _ = approval_token
         if self.console_manager is None:
             return self._err(
                 "update_container_ssh_keys",
@@ -1086,12 +1092,19 @@ class ContainerTools(ProxmoxTool):
                 ),
             )
         try:
-            keys = [k.strip() for k in public_keys.strip().splitlines() if k.strip()]
-            if not keys:
-                return self._err(
-                    "update_container_ssh_keys",
-                    ValueError("public_keys must contain at least one key"),
-                )
+            if getattr(self.console_manager.ssh_cfg, "allow_container_key_management", False) is not True:
+                raise PermissionError("SSH key management is disabled for this target")
+            if self.command_policy is None:
+                raise PermissionError("SSH key management requires a configured policy")
+            decision = self.command_policy.evaluate_operation(KEY_MANAGEMENT_OPERATION, approval_token=approval_token)
+            if not decision.allowed and not (
+                decision.code == OP_POLICY_APPROVAL_QUEUED
+                and approved_operation.get() == (self.target_name, KEY_MANAGEMENT_OPERATION)
+            ):
+                raise PermissionError(decision.message)
+            validate_segment(node)
+            validate_guest_id(vmid)
+            keys = validate_container_ssh_keys(public_keys, mode, confirm_replace)
 
             # Ensure .ssh directory exists with correct permissions
             mkdir_data = self.console_manager.execute_command(

@@ -1314,7 +1314,7 @@ Clone Configuration:
         try:
             if self.command_policy is not None:
                 decision = self.command_policy.evaluate(
-                    command, approval_token=approval_token, full_match_allow_patterns=transport == "ssh"
+                    command, approval_token=approval_token
                 )
                 if not decision.allowed:
                     policy_result = ToolResult(
