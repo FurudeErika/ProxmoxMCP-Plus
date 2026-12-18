@@ -7,7 +7,8 @@ from functools import partial
 from typing import Annotated, Any, Literal, Optional
 
 import anyio
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from proxmox_mcp.security.ssh_keys import validate_container_ssh_keys
 
 from proxmox_mcp.tools.definitions import (
     CANCEL_JOB_DESC,
@@ -860,28 +861,43 @@ class ContainerToolsPlugin(RegistryPluginBase):
                         target=target,
                     ), limiter=console_limiter)
 
-            @server.tool_registry.tool(description=UPDATE_CONTAINER_SSH_KEYS_DESC)
-            async def update_container_ssh_keys(
-                node: Annotated[str, Field(description="Proxmox node name (e.g. 'pve')")],
-                vmid: Annotated[str, Field(description="Container ID (e.g. '101')")],
-                public_keys: Annotated[str, Field(description="Newline-separated SSH public key(s) to authorize")],
-                mode: Annotated[str, Field(description="'append' (default) or 'replace'", pattern="^(append|replace)$", default="append")] = "append",
-                approval_token: Annotated[Optional[str], Field(description="Optional approval token for high-risk operations", default=None)] = None,
-                target: Annotated[Optional[str], Field(description="Configured target name; required when multiple targets exist", default=None)] = None,
-            ) -> Any:
-                return await anyio.to_thread.run_sync(partial(self._wrap_sync(
-                    server,
-                    "update_container_ssh_keys",
-                    lambda ts: ts.container_tools.update_container_ssh_keys,
-                    high_risk=True,
-                ),
-                    node=node,
-                    vmid=vmid,
-                    public_keys=public_keys,
-                    mode=mode,
-                    approval_token=approval_token,
-                    target=target,
-                ), limiter=console_limiter)
+            key_management_targets = tuple(
+                name
+                for name in configured_names
+                if getattr(
+                    server.config.ssh
+                    if target_registry is None or target_registry.is_legacy
+                    else target_registry.resolve(name).ssh,
+                    "allow_container_key_management",
+                    False,
+                ) is True
+            )
+            if key_management_targets:
+                @server.tool_registry.tool(description=UPDATE_CONTAINER_SSH_KEYS_DESC)
+                async def update_container_ssh_keys(
+                    node: Annotated[str, Field(description="Proxmox node name (e.g. 'pve')")],
+                    vmid: Annotated[str, Field(description="Container ID (e.g. '101')")],
+                    public_keys: Annotated[str, Field(description="Newline-separated SSH public key(s) to authorize")],
+                    mode: Annotated[str, Field(description="'append' (default) or 'replace'", pattern="^(append|replace)$", default="append")] = "append",
+                    approval_token: Annotated[Optional[str], Field(description="Optional approval token for high-risk operations", default=None)] = None,
+                    target: Annotated[Optional[str], Field(description="Configured target name; required when multiple targets exist", default=None)] = None,
+                    confirm_replace: StrictBool = False,
+                ) -> Any:
+                    public_keys = "\n".join(validate_container_ssh_keys(public_keys, mode, confirm_replace))
+                    return await anyio.to_thread.run_sync(partial(self._wrap_sync(
+                        server,
+                        "update_container_ssh_keys",
+                        lambda ts: ts.container_tools.update_container_ssh_keys,
+                        high_risk=True,
+                    ),
+                        node=node,
+                        vmid=vmid,
+                        public_keys=public_keys,
+                        mode=mode,
+                        confirm_replace=confirm_replace,
+                        approval_token=approval_token,
+                        target=target,
+                    ), limiter=console_limiter)
         else:
             server.logger.info("Container command execution disabled (no [ssh] section in config)")
 

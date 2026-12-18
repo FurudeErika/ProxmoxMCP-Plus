@@ -478,6 +478,7 @@ The project gives operators several control points:
 - `approval_token` can gate command execution and high-risk mutating actions.
 - MCP Streamable HTTP deployments can use DNS rebinding protection plus Host and Origin allowlists.
 - Optional MCP tool allowlists or denylists reduce the runtime tool surface; they do not replace Proxmox RBAC.
+- Container SSH credential management is separately opt-in and requires human or enforced-token approval; command allowlist regexes must match the entire command. See [Container Command Execution](docs/container-command-execution.md).
 - Logs are designed to avoid exposing command and credential material.
 
 Read the [Security Guide](docs/wiki/Security%20Guide.md) before exposing the server outside a trusted local environment.

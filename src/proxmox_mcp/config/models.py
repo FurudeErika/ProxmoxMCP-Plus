@@ -137,6 +137,7 @@ class SSHConfig(BaseModel):
     strict_host_key_checking: bool = True
     prefer_ssh_client: bool = False
     allow_node_commands: StrictBool = False
+    allow_container_key_management: StrictBool = False
 
 
 class SecurityConfig(BaseModel):

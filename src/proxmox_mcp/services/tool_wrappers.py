@@ -10,7 +10,7 @@ import anyio
 from proxmox_mcp.services.tool_registry import ToolRegistryPlugin, approval_context
 from proxmox_mcp.models.tooling import result_succeeded, result_status
 from proxmox_mcp.security.access import authorize_client, client_principal
-from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED
+from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED, KEY_MANAGEMENT_OPERATION
 
 def _log_safe(value: object, max_length: int = 200) -> str:
     return str(value).replace("\r", "").replace("\n", "")[:max_length]
@@ -44,6 +44,9 @@ class RegistryPluginBase(ToolRegistryPlugin):
         resolved_target: Any,
     ) -> bool:
         """Raise if refused; True if the call must be queued for approval."""
+        if tool_name == KEY_MANAGEMENT_OPERATION:
+            if getattr(resolved_target.ssh, "allow_container_key_management", False) is not True:
+                raise PermissionError("SSH key management is disabled for this target")
         policy = server.target_command_policies[resolved_target.name]
         decision = policy.evaluate_operation(
             tool_name,

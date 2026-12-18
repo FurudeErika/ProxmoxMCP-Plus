@@ -18,6 +18,11 @@ Use this page to track version-level behavior changes, upgrade steps, and rollba
 
 ## Release History
 
+### Version `0.8.2`
+
+- See the [v0.8.2 release notes](../releases/v0.8.2.md) for upgrade instructions.
+- Thank you to [@R1zoro](https://github.com/R1zoro) for submitting the report.
+
 ### Version `0.8.1`
 
 - VM commands explicitly classified as high risk can now be approved on the operator page. Version 0.8.0 refused these calls. Default classifications stay the same.

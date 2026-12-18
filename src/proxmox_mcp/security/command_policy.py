@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import re
 from dataclasses import dataclass
+from contextvars import ContextVar
 from typing import Iterable, Pattern
 
 from proxmox_mcp.config.models import CommandPolicyConfig
@@ -21,6 +22,9 @@ def _tokens_match(provided: str | None, expected: str | None) -> bool:
 
 
 OP_POLICY_APPROVAL_QUEUED = "OP_POLICY_APPROVAL_QUEUED"
+KEY_MANAGEMENT_OPERATION = "update_container_ssh_keys"
+# Set only during the execution of a claimed, re-checked human approval.
+approved_operation: ContextVar[tuple[str, str] | None] = ContextVar("approved_operation", default=None)
 
 
 @dataclass(frozen=True)
@@ -59,7 +63,7 @@ class CommandPolicyGate:
         command: str,
         approval_token: str | None = None,
         *,
-        full_match_allow_patterns: bool = False,
+        full_match_allow_patterns: bool = True,
     ) -> CommandPolicyDecision:
         if not command or not command.strip():
             return CommandPolicyDecision(False, "CMD_POLICY_EMPTY", "Command cannot be empty")
@@ -75,7 +79,8 @@ class CommandPolicyGate:
         if mode in {"deny_all", "allowlist"} and not self._matches_any(
             command,
             self.allow_patterns,
-            full_match=full_match_allow_patterns,
+            # Never allow a partial allowlist match, even for legacy callers.
+            full_match=True,
         ):
             return CommandPolicyDecision(
                 False,
@@ -111,10 +116,18 @@ class CommandPolicyGate:
         if not operation_name:
             return CommandPolicyDecision(False, "OP_POLICY_EMPTY", "Operation name cannot be empty")
 
-        if operation_name not in set(self.config.high_risk_operations):
+        key_management = operation_name == KEY_MANAGEMENT_OPERATION
+        if not key_management and operation_name not in set(self.config.high_risk_operations):
             return CommandPolicyDecision(True, "OP_POLICY_ALLOW", "Operation is not classified as high risk")
 
         mode = self.config.high_risk_mode
+        if key_management and mode != "approval" and (
+            mode != "enforce" or not self.config.high_risk_require_approval_token
+        ):
+            return CommandPolicyDecision(
+                False, "OP_POLICY_KEY_MANAGEMENT_APPROVAL_REQUIRED",
+                "SSH key management requires human approval or enforced high-risk approval tokens",
+            )
         if mode == "disabled":
             return CommandPolicyDecision(True, "OP_POLICY_DISABLED", "High-risk policy is disabled")
         if mode == "approval":

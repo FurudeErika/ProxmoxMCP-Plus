@@ -644,13 +644,15 @@ Returns:
 
 UPDATE_CONTAINER_SSH_KEYS_DESC = """Inject or replace SSH authorized_keys for root in an LXC container.
 
-Uses pct exec via SSH to the Proxmox host - requires SSH to be configured.
+Requires ssh.allow_container_key_management=true for the selected target and enforced high-risk approval (human queue or approval token).
 
 Parameters:
 node*        - Proxmox node name (e.g. 'pve')
 vmid*        - Container ID (e.g. '101')
 public_keys* - Newline-separated public key(s) to authorize
 mode         - 'append' (default) or 'replace'
+confirm_replace - true is required for replace
+approval_token - required for token-enforced approvals; otherwise wait for human approval
 
 Returns:
 {"success": true, "keys_added": 1}

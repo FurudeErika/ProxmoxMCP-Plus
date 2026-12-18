@@ -14,12 +14,12 @@ from mcp.types import TextContent
 
 from proxmox_mcp.models.tooling import ToolResult, result_succeeded
 from proxmox_mcp.security.access import authorize_client
-from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED
+from proxmox_mcp.security.command_policy import OP_POLICY_APPROVAL_QUEUED, approved_operation
 from proxmox_mcp.security.resources import validate_guest_id, validate_segment
 from proxmox_mcp.security.sanitization import sanitize_string
 
 from .approval_listener import ApprovalListener
-from .approvals import ApprovalRecord, ApprovalStore, PasswordGate
+from .approvals import ApprovalRecord, ApprovalStore, PasswordGate, EXECUTING
 
 JOB_TOOLS = frozenset({"retry_job", "reconcile_job"})
 _SEGMENT_ARGS = ("node", "target_node", "storage", "snapname")
@@ -159,7 +159,7 @@ class ApprovalRuntime:
             args, kwargs = (), bound.arguments
             # The handler checks this policy again at execution, without a token.
             decision = self.server.target_command_policies[target].evaluate(
-                kwargs["command"], full_match_allow_patterns=kwargs["transport"] == "ssh",
+                kwargs["command"],
             )
             if not decision.allowed:
                 raise ValueError(decision.message)
@@ -179,6 +179,8 @@ class ApprovalRuntime:
         return queued_response(record, now)
 
     def _recheck(self, record: ApprovalRecord) -> Callable[[], Any]:
+        if record.state != EXECUTING:
+            raise ValueError("Approval has not been claimed for execution")
         if not record.digest_matches():
             raise ValueError("Stored request does not match what was displayed")
         server = self.server
@@ -205,10 +207,15 @@ class ApprovalRuntime:
 
     def execute(self, record: ApprovalRecord) -> None:
         try:
-            result = self._recheck(record)()
-            if inspect.iscoroutine(result):
-                # The HTTP decision runs in a dedicated thread without an event loop.
-                result = asyncio.run(result)
+            action = self._recheck(record)
+            token = approved_operation.set((record.target, record.tool_name))
+            try:
+                result = action()
+                if inspect.iscoroutine(result):
+                    # The HTTP decision runs in a dedicated thread without an event loop.
+                    result = asyncio.run(result)
+            finally:
+                approved_operation.reset(token)
         except Exception as exc:  # noqa: BLE001 - recorded for the operator and the polling client
             self.store.finish(record.operation_id, succeeded=False, error=f"{type(exc).__name__}: {exc}")
             return

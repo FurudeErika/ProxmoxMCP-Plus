@@ -18,7 +18,7 @@ Quick summary:
 - Grant that user passwordless sudo only for `/usr/sbin/pct exec *`.
 - Add the Proxmox node host keys to `known_hosts`, or use `prefer_ssh_client=true` if you need OpenSSH config behavior.
 - Configure `command_policy` so agents can only run the container commands you intend to allow.
-- Treat `update_container_ssh_keys` as a high-risk operation; approval tokens are required when high-risk enforcement is enabled.
+- Enable `ssh.allow_container_key_management: true` explicitly for each target that needs credential modification; require human approval or enforced high-risk approval tokens. Replacement requires `confirm_replace: true`.
 
 Related pages:
 

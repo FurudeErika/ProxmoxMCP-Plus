@@ -6,6 +6,8 @@ from unittest.mock import Mock, AsyncMock
 import pytest
 
 from proxmox_mcp.tools.vm import VMTools, _as_dict
+from proxmox_mcp.config.models import CommandPolicyConfig
+from proxmox_mcp.security.command_policy import CommandPolicyGate
 from proxmox_mcp.tools.containers import ContainerTools
 from proxmox_mcp.tools.console.manager import VMConsoleManager
 
@@ -150,10 +152,12 @@ def test_container_creation_config_and_console_failures():
     api.cluster.resources.get.return_value = [{'type': 'lxc', 'node': 'pve', 'vmid': 100, 'name': 'web'}, {'type': 'lxc', 'node': 'pve', 'vmid': 101, 'name': 'web'}]
     with pytest.raises(ValueError):
         tools.execute_command('web', 'uname')
+    tools.console_manager.ssh_cfg.allow_container_key_management = True
+    tools.command_policy = CommandPolicyGate(CommandPolicyConfig(mode="audit_only", high_risk_mode="enforce", high_risk_require_approval_token=True, high_risk_approval_token="test-approval"))
     for replies in [[{'success': False}], [{'success': True}, {'success': False}]]:
         tools.console_manager.execute_command.side_effect = replies
         with pytest.raises(RuntimeError):
-            tools.update_container_ssh_keys('pve', '100', 'ssh-ed25519 AAAA')
+            tools.update_container_ssh_keys('pve', '100', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu', approval_token='test-approval')
     api.nodes.return_value.lxc.return_value.config.get.side_effect = None
     api.nodes.return_value.lxc.return_value.config.get.return_value = {}
     with pytest.raises(ValueError):

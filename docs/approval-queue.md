@@ -68,7 +68,7 @@ Guest Agent and SSH commands. Keep the other entries you want to protect.
 Setting this list replaces the defaults. VM commands are outside the default list.
 
 The server checks the command policy before queueing and again when the operator
-approves. SSH still requires a full allowlist match in allowlist mode and a
+approves. All command transports require a full allowlist match in allowlist mode and a
 configured VM SSH profile. Review the target, node, VM ID, guest OS, transport
 and every numbered line on the operator page. Each line is JSON-quoted so
 whitespace, escapes and empty lines are visible. The original command runs

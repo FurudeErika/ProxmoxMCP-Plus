@@ -2,7 +2,7 @@
     "manifest_version": "0.4",
     "name": "proxmox-mcp-plus",
     "display_name": "ProxmoxMCP-Plus",
-    "version": "0.8.1",
+    "version": "0.8.2",
     "description": "An enhanced MCP server for managing Proxmox virtualization platforms.",
     "long_description": "ProxmoxMCP-Plus is an enhanced Model Context Protocol (MCP) server that provides comprehensive tools for managing Proxmox virtualization environments, including VM lifecycle, container management, snapshot operations, and backup/restore capabilities.",
     "author": {
@@ -272,7 +272,7 @@
         },
         {
             "name": "update_container_ssh_keys",
-            "description": "Update root authorized_keys inside an LXC container"
+            "description": "Update root authorized_keys inside an explicitly opted-in LXC target with mandatory approval"
         },
         {
             "name": "get_container_config",
