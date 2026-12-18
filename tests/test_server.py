@@ -501,7 +501,7 @@ async def test_list_tools_with_ssh_config(mock_proxmox, tmp_path):
     tools = await ssh_server.mcp.list_tools()
     tool_names = [tool.name for tool in tools]
     assert "execute_container_command" in tool_names
-    assert "update_container_ssh_keys" in tool_names
+    assert "update_container_ssh_keys" not in tool_names
 
 @pytest.mark.asyncio
 async def test_get_nodes(server, mock_proxmox):
@@ -1575,7 +1575,8 @@ def ssh_server(mock_proxmox, tmp_path):
         "proxmox": {"host": "test.proxmox.com", "port": 8006, "verify_ssl": True, "service": "PVE"},
         "auth": {"user": "test@pve", "token_name": "test_token", "token_value": "test_value"},
         "logging": {"level": "DEBUG"},
-        "ssh": {"user": "mcp-agent", "key_file": "/fake/key"},
+        "ssh": {"user": "mcp-agent", "key_file": "/fake/key", "allow_container_key_management": True},
+        "command_policy": {"high_risk_mode": "enforce", "high_risk_require_approval_token": True, "high_risk_approval_token": "test-approval"},
     }))
     with patch.dict(os.environ, {"PROXMOX_MCP_CONFIG": str(config_path)}):
         return ProxmoxMCPServer(str(config_path))
@@ -1592,11 +1593,11 @@ def _mock_console_execute(ssh_server, *, success=True, output=""):
 async def test_update_container_ssh_keys_append(ssh_server):
     """update_container_ssh_keys appends a key and reports keys_added."""
     _mock_console_execute(ssh_server)
-    public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@host"
+    public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu test@host"
 
     response = await ssh_server.mcp.call_tool(
         "update_container_ssh_keys",
-        {"node": "node1", "vmid": "101", "public_keys": public_key},
+        {"node": "node1", "vmid": "101", "public_keys": public_key, "approval_token": "test-approval"},
     )
     result = json.loads(response[0].text)
 
@@ -1608,11 +1609,11 @@ async def test_update_container_ssh_keys_append(ssh_server):
 async def test_update_container_ssh_keys_replace(ssh_server):
     """update_container_ssh_keys with mode='replace' succeeds and reports key count."""
     _mock_console_execute(ssh_server)
-    keys = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA key1\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA key2"
+    keys = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu key1\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAemYOpdlxMNYs8TM3StDMbVFFCKSu5kqUutzoxh6q2u key2"
 
     response = await ssh_server.mcp.call_tool(
         "update_container_ssh_keys",
-        {"node": "node1", "vmid": "101", "public_keys": keys, "mode": "replace"},
+        {"node": "node1", "vmid": "101", "public_keys": keys, "mode": "replace", "confirm_replace": True, "approval_token": "test-approval"},
     )
     result = json.loads(response[0].text)
 
@@ -1628,7 +1629,7 @@ async def test_update_container_ssh_keys_empty_keys(ssh_server):
     with pytest.raises(ToolError):
         await ssh_server.mcp.call_tool(
             "update_container_ssh_keys",
-            {"node": "node1", "vmid": "101", "public_keys": "   "},
+            {"node": "node1", "vmid": "101", "public_keys": "   ", "approval_token": "test-approval"},
         )
 
 
@@ -1646,7 +1647,7 @@ async def test_update_container_ssh_keys_requires_approval_token(mock_proxmox, t
         "proxmox": {"host": "test.proxmox.com", "port": 8006, "verify_ssl": True, "service": "PVE"},
         "auth": {"user": "test@pve", "token_name": "test_token", "token_value": "test_value"},
         "logging": {"level": "DEBUG"},
-        "ssh": {"user": "mcp-agent", "key_file": "/fake/key"},
+        "ssh": {"user": "mcp-agent", "key_file": "/fake/key", "allow_container_key_management": True},
         "command_policy": {
             "mode": "audit_only",
             "high_risk_mode": "enforce",
@@ -1659,7 +1660,7 @@ async def test_update_container_ssh_keys_requires_approval_token(mock_proxmox, t
     console_manager = policy_server.container_tools.console_manager
     assert console_manager is not None
     execute_command = cast(Any, console_manager.execute_command)
-    public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@host"
+    public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu test@host"
 
     with pytest.raises(ToolError, match="requires an approval token"):
         await policy_server.mcp.call_tool(

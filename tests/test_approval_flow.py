@@ -283,7 +283,7 @@ async def test_queue_mode_without_runtime_refuses(server: ProxmoxMCPServer, dele
 def vm_approval_server(tmp_path: Path) -> Any:
     instance = _create_server(tmp_path, command_policy={
         "high_risk_mode": "approval", "high_risk_operations": ["execute_vm_command"],
-        "mode": "allowlist", "allow_patterns": ["id"],
+        "mode": "allowlist", "allow_patterns": ["id", "id\nwhoami\n"],
     }, vm_ssh={"100": {"host": "vm.example", "user": "operator", "key_file": "key",
                        "known_hosts_file": "known_hosts"}})
     console = instance.vm_tools.console_manager
@@ -355,6 +355,9 @@ async def test_vm_approval_rejects_unreviewable_or_disallowed_calls(
 ) -> None:
     server = vm_approval_server
     policy = server.target_command_policies["default"].config
+    if reason == "redacted":
+        import re
+        server.target_command_policies["default"].allow_patterns.append(re.compile(re.escape(command)))
     if reason == "token":
         policy.require_approval_token = True
         policy.approval_token = "existing"
@@ -512,3 +515,24 @@ async def test_status_tools_hide_other_principals_on_same_target(server: Proxmox
     status = await _call(server, "get_approval_status", {"operation_id": record.operation_id})
     assert status.isError
     assert _payload(await _call(server, "list_pending_approvals", {})) == {"pending": []}
+
+
+@pytest.mark.asyncio
+async def test_container_key_management_waits_for_human_approval(tmp_path):
+    server = _create_server(tmp_path, ssh={"user": "root", "allow_container_key_management": True})
+    try:
+        console = server.container_tools.console_manager
+        console.execute_command = Mock(return_value={"success": True})
+        args = {"node": "pve1", "vmid": "100", "public_keys": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu"}
+        result = _payload(await _call(server, "update_container_ssh_keys", args))
+        assert result["code"] == "OP_POLICY_APPROVAL_QUEUED"
+        console.execute_command.assert_not_called()
+        pending = server.approvals.store.get(result["data"]["operation_id"])
+        with pytest.raises(ValueError, match="not been claimed"):
+            server.approvals._recheck(pending)
+        console.execute_command.assert_not_called()
+        record = await asyncio.to_thread(_approve, server, result["data"]["operation_id"])
+        assert record.state == EXECUTED, record.error
+        assert console.execute_command.call_count == 2
+    finally:
+        server.close()
