@@ -40,7 +40,7 @@ Command execution tools are protected by `command_policy`.
 Supported modes:
 
 - `deny_all`: block commands unless they match `allow_patterns`
-- `allowlist`: also requires matching `allow_patterns`
+- `allowlist`: also requires matching `allow_patterns` against the entire command (all transports)
 - `audit_only`: allow commands but still evaluate the rules
 
 Other controls:
@@ -74,12 +74,16 @@ reject the operation even with a valid approval token.
 
 `execute_container_command` and `update_container_ssh_keys` are optional.
 
-These tools only register when the config includes an `ssh` section. Without it:
+Container shell execution requires an `ssh` section. Key management additionally
+requires explicit target-level opt-in (`ssh.allow_container_key_management: true`). Without SSH:
 
 - no SSH connection is attempted
 - the tools do not appear at all
 
-The implementation SSHes to the Proxmox node and runs `pct exec`. Because this path is more powerful than pure API reads, treat it as a separate security decision. `update_container_ssh_keys` is classified as a high-risk operation and follows `command_policy.high_risk_*` approval settings.
+The implementation SSHes to the Proxmox node and runs `pct exec`. Key management
+is an independent, mandatory-approval capability: use human approval or token-enforced
+high-risk policy; audit-only or disabled policy does not authorize it. Only valid plain
+public keys are accepted, and replacing keys requires `confirm_replace: true`.
 
 Read the full setup and threat model in [Container Command Execution](Container-Command-Execution).
 
