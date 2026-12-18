@@ -61,8 +61,9 @@ targeted automatically.
 
 ### The feature is opt-in
 
-`execute_container_command` and `update_container_ssh_keys` are only registered when an `ssh`
-section is present in the config.
+`execute_container_command` requires an `ssh` section. The credential-changing
+`update_container_ssh_keys` tool is separately disabled by default and only registered
+when at least one target explicitly sets `ssh.allow_container_key_management: true`.
 
 No `ssh` section -> no tool registration -> no SSH connection -> no container command execution.
 
@@ -100,7 +101,10 @@ Container command execution also passes through the configured `command_policy`.
 - Add matching `allow_patterns`, or
 - Set `command_policy.mode` to `audit_only` for a trusted lab environment
 
-Production deployments should prefer an allowlist.
+Production deployments should prefer an allowlist. All command transports match the
+**entire command string** against allow patterns; update old prefix-only patterns to
+cover the complete intended command. Deny patterns still search the string. Avoid
+permissive wildcards and patterns matching shell control operators.
 
 ## Setup Instructions
 
@@ -275,7 +279,7 @@ Container command execution enabled (SSH configured for user 'mcp-agent')
 Then verify that the tool list includes:
 
 - `execute_container_command`
-- `update_container_ssh_keys`
+- `update_container_ssh_keys` (only with explicit key-management opt-in)
 
 ## How It Works At Runtime
 
@@ -310,7 +314,21 @@ When `update_container_ssh_keys` is called:
 3. It executes `pct exec` commands to create `/root/.ssh`, write `authorized_keys`, and set file permissions.
 4. It returns a success or failure payload.
 
-`update_container_ssh_keys` is also classified as a high-risk operation. If `command_policy.high_risk_require_approval_token=true`, callers must pass `approval_token`.
+Key management is a distinct capability from arbitrary command execution. Enabling
+SSH alone, command audit mode, or broad tool exposure never enables it. To opt in:
+
+- Set `ssh.allow_container_key_management: true` on the specific target.
+- Select `command_policy.high_risk_mode: "approval"` with the out-of-band approval
+  listener configured (recommended), or `"enforce"` with
+  `high_risk_require_approval_token: true` and a configured high-risk token.
+- Supply the token for token-enforced calls; human approvals do not use a client token.
+- Pass only plain, valid OpenSSH public keys (no authorized_keys options); comments
+  are discarded. Use `confirm_replace: true` for replace mode.
+
+The operation cannot be removed from the mandatory approval policy by editing the
+high-risk operation list. Existing deployments must opt in again. The independent
+command allowlist is not permission to modify credentials. Read-only targets remain
+blocked, and a queued request is validated again before execution.
 
 ## Troubleshooting
 
