@@ -25,7 +25,7 @@ if str(SRC) not in sys.path:
 
 
 TASK_RE = re.compile(r"Task ID:\s*(\S+)")
-TEST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICodexLiveE2ETestKey codex-live-e2e"
+TEST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDYEuTS//cAd7tqRTKws3bt4SKwkTEVcbrT/WEUaQYdu codex-live-e2e"
 OPENAPI_E2E_API_KEY = "codex-live-e2e-openapi-token"
 
 
@@ -593,10 +593,12 @@ def main() -> int:
             if not exec_result.get("success"):
                 raise RuntimeError(f"Container command execution failed: {exec_result}")
 
-            log(f"Updating authorized_keys inside container {ctid}")
-            key_result = parse_json_text(server.container_tools.update_container_ssh_keys(node, str(ctid), TEST_KEY))
-            if not key_result.get("success"):
-                raise RuntimeError(f"Container SSH key update failed: {key_result}")
+            if config.ssh.allow_container_key_management and config.command_policy.high_risk_mode == "enforce":
+                log(f"Updating authorized_keys inside container {ctid}")
+                token = config.command_policy.high_risk_approval_token or config.command_policy.approval_token
+                key_result = parse_json_text(server.container_tools.update_container_ssh_keys(node, str(ctid), TEST_KEY, approval_token=token))
+                if not key_result.get("success"):
+                    raise RuntimeError(f"Container SSH key update failed: {key_result}")
         else:
             raise RuntimeError("Live SSH execution requested but config.ssh is not configured")
 
