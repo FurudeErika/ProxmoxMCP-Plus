@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.types import TextContent as Content
 
+from proxmox_mcp.security.sanitization import sanitize_string
 from proxmox_mcp.tools.base import ProxmoxTool
 
 
@@ -226,7 +227,7 @@ class LogTools(ProxmoxTool):
             else:
                 lines.append(str(entry))
 
-        return "\n".join(lines)
+        return sanitize_string("\n".join(lines))
 
     def _format_cluster_log(self, raw: Any) -> str:
         """Render a cluster log API response as readable plain text.
@@ -255,7 +256,7 @@ class LogTools(ProxmoxTool):
             else:
                 lines.append(str(entry))
 
-        return "\n".join(lines)
+        return sanitize_string("\n".join(lines))
 
     def _format_task_log(self, raw: Any, upid: str) -> str:
         """Render a task log API response as readable plain text.
@@ -275,4 +276,4 @@ class LogTools(ProxmoxTool):
             else:
                 lines.append(str(entry))
 
-        return "\n".join(lines)
+        return sanitize_string("\n".join(lines))

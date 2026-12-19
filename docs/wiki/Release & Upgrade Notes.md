@@ -18,6 +18,10 @@ Use this page to track version-level behavior changes, upgrade steps, and rollba
 
 ## Release History
 
+### Version `0.8.3`
+
+- See the [v0.8.3 release notes](../releases/v0.8.3.md) for upgrade instructions.
+
 ### Version `0.8.2`
 
 - See the [v0.8.2 release notes](../releases/v0.8.2.md) for upgrade instructions.

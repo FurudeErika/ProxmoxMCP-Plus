@@ -437,3 +437,13 @@ class TestGetGuestFirewallLog:
 
         with pytest.raises(ValueError, match="permission denied"):
             _make_tools(proxmox).get_guest_firewall_log("pve", 100)
+
+@pytest.mark.parametrize("formatter,args,raw", [
+    ("_format_log_entries", ("syslog", "node"), [{"t": "healthy event password=mock-only-123"}]),
+    ("_format_cluster_log", (), [{"msg": "healthy event password=mock-only-123"}]),
+    ("_format_task_log", ("mock-task",), [{"t": "healthy event password=mock-only-123"}]),
+])
+def test_log_output_redacts_synthetic_credentials(formatter, args, raw):
+    rendered = getattr(_make_tools(), formatter)(raw, *args)
+    assert "healthy event" in rendered
+    assert "mock-only-123" not in rendered
