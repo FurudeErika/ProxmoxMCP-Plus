@@ -19,7 +19,8 @@ from typing import Any, Callable, Optional
 
 MAX_QUEUE = 200
 MAX_SUMMARY_CHARS = 800
-_ALLOWED_KEYS = ("event", "operation_id", "target", "tool_name", "state", "expires_at")
+_ALLOWED_KEYS = ("event", "batch_id", "operation_id", "target", "tool_name", "state",
+                 "operation_count", "expires_at", "finished_at", "error")
 
 
 def _payload(body: dict[str, Any]) -> dict[str, Any]:

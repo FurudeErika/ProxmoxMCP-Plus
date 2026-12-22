@@ -27,8 +27,9 @@ def _create_server(tmp_path: Path) -> ProxmoxMCPServer:
         "logging": {"level": "INFO"},
         "jobs": {"sqlite_path": str(tmp_path / "jobs.sqlite3")},
         "ssh": {"user": "root", "allow_node_commands": True, "allow_container_key_management": True},
-        # Enabled so that the approval status tools are registered as well.
-        "approval": {"enabled": True, "port": 18812, "password_hash": hash_password("correct horse battery")},
+        # Enabled so that the approval status and batch tools are registered as well.
+        "approval": {"enabled": True, "allow_batches": True, "port": 18812,
+                     "password_hash": hash_password("correct horse battery")},
     }
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config), encoding="utf-8")

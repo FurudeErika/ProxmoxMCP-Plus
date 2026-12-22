@@ -303,6 +303,8 @@ Registered only when `command_policy.high_risk_mode` is `"approval"` and `approv
 | --- | --- | --- | --- | --- | --- |
 | `get_approval_status` | Read-only | `operation_id` | none | operation was queued for a target the client may use | unknown `operation_id` |
 | `list_pending_approvals` | Read-only | none | none | approval queue enabled | none; returns only targets the client may use |
+| `propose_batch` | Write (queues only) | `changes` (ordered `tool` + `arguments`) | `target` | approval queue with `allow_batches`; every member must already be approval-gated | ungated or unknown member tool, read-only target, too many operations |
+| `get_batch_status` | Read-only | `batch_id` | none | batch was proposed by a client that may use the target | unknown `batch_id` |
 
 ## Storage and Cluster Tools
 

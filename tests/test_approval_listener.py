@@ -33,12 +33,14 @@ def operator_auth(password: str = PASSWORD) -> str:
 
 
 class Harness:
-    def __init__(self, tmp_path: Any, host: str = "127.0.0.1") -> None:
+    def __init__(self, tmp_path: Any, host: str = "127.0.0.1", *, with_batch_executor: bool = True) -> None:
         self.store = ApprovalStore(str(tmp_path / "approvals.sqlite3"))
         self.gate = PasswordGate(hash_password(PASSWORD, salt=bytes(16)), max_failures=3, lockout_seconds=300)
         self.executed: list[ApprovalRecord] = []
+        self.batch_runs: list[str] = []
         self.fail_with: Optional[Exception] = None
-        self.listener = ApprovalListener(host=host, port=0, store=self.store, gate=self.gate, execute=self.execute)
+        self.listener = ApprovalListener(host=host, port=0, store=self.store, gate=self.gate, execute=self.execute,
+                                         execute_batch=self.execute_batch if with_batch_executor else None)
         self.listener.start()
         self.port = self.listener.address[1]
 
@@ -47,6 +49,11 @@ class Harness:
         if self.fail_with is not None:
             raise self.fail_with
         self.store.finish(record.operation_id, succeeded=True, result={"job_id": "job-1"})
+
+    def execute_batch(self, batch_id: str, nonce: str) -> Any:
+        batch = self.store.claim_batch(batch_id, nonce, approve=True)
+        self.batch_runs.append(batch_id)
+        return batch
 
     def submit(self, tool: str = "delete_vm", summary: str = "Delete VM 998\nforce: false") -> ApprovalRecord:
         return self.store.submit(target="lab", tool_name=tool, arguments={"vmid": "998"},
@@ -284,3 +291,98 @@ def test_overview_rejects_invalid_operator_credentials(harness: Harness, header:
     response = harness.request("GET", "/", headers={"Authorization": header})
     assert response.status == 401
     assert response.getheader("WWW-Authenticate").startswith("Basic ")
+
+
+def _batch(harness: Harness, count: int = 3) -> Any:
+    batch = harness.store.create_batch(display_summary="3 operations on 'lab'", ttl_seconds=300)
+    for index in range(count):
+        harness.store.submit(target="lab", tool_name="delete_vm", arguments={"vmid": str(900 + index)},
+                             display_summary=f"Delete VM {900 + index} on pve1", ttl_seconds=300,
+                             batch_id=batch.batch_id, seq=index)
+    return harness.store.seal_batch(batch.batch_id)
+
+
+def test_batch_card_replaces_the_individual_member_forms(harness: Harness) -> None:
+    batch = _batch(harness)
+    single = harness.submit()
+    body = harness.request("GET", "/").text
+    assert body.count('action="/decide"') == 2
+    assert f'name="batch_id" value="{batch.batch_id}"' in body
+    assert f'value="{batch.nonce}"' in body
+    assert "3 operations, in this order" in body
+    assert "Approve all 3" in body
+    assert f'name="operation_id" value="{single.operation_id}"' in body
+    for member in harness.store.members(batch.batch_id):
+        assert f'name="operation_id" value="{member.operation_id}"' not in body
+
+
+def test_approving_a_batch_defers_execution_and_redirects(harness: Harness) -> None:
+    batch = _batch(harness)
+    response = harness.request("POST", "/decide", {
+        "batch_id": batch.batch_id, "nonce": batch.nonce, "decision": "approve",
+    })
+    assert response.status == 303
+    assert response.getheader("Location") == f"/?batch={batch.batch_id}"
+    assert harness.batch_runs == [batch.batch_id]
+    assert harness.executed == []
+    assert harness.store.get_batch(batch.batch_id).state == EXECUTING
+    assert [member.state for member in harness.store.members(batch.batch_id)] == [PENDING] * 3
+
+
+def test_denying_a_batch_denies_every_member(harness: Harness) -> None:
+    batch = _batch(harness)
+    response = harness.request("POST", "/decide", {
+        "batch_id": batch.batch_id, "nonce": batch.nonce, "decision": "deny",
+    })
+    assert response.status == 303
+    assert harness.batch_runs == []
+    assert harness.executed == []
+    assert [member.state for member in harness.store.members(batch.batch_id)] == [DENIED] * 3
+
+
+def test_batch_decision_without_an_executor_is_refused(tmp_path: Any) -> None:
+    harness = Harness(tmp_path, with_batch_executor=False)
+    try:
+        batch = _batch(harness)
+        response = harness.request("POST", "/decide", {
+            "batch_id": batch.batch_id, "nonce": batch.nonce, "decision": "approve",
+        })
+        assert response.status == 400
+        assert "Batch approval is not enabled" in response.text
+        assert harness.store.get_batch(batch.batch_id).state == PENDING
+    finally:
+        harness.close()
+
+
+def test_executing_batch_shows_progress_without_a_form(harness: Harness) -> None:
+    batch = _batch(harness)
+    harness.store.claim_batch(batch.batch_id, batch.nonce, approve=True)
+    body = harness.request("GET", "/").text
+    assert 'http-equiv="refresh"' in body
+    assert "Approve all 3" not in body
+    assert f'name="batch_id" value="{batch.batch_id}"' not in body
+
+
+def test_finished_batch_reports_where_it_stopped(harness: Harness) -> None:
+    batch = _batch(harness)
+    harness.store.claim_batch(batch.batch_id, batch.nonce, approve=True)
+    harness.store.finish_batch(batch.batch_id, state=FAILED, error="Stopped at operation 2 of 3")
+    body = harness.request("GET", f"/?batch={batch.batch_id}").text
+    assert "Batch failed" in body
+    assert "Stopped at operation 2 of 3" in body
+
+
+def test_unknown_batch_shows_the_plain_page(harness: Harness) -> None:
+    response = harness.request("GET", "/?batch=does-not-exist")
+    assert response.status == 200
+    assert "Pending approvals" in response.text
+
+
+def test_batch_form_rejects_an_unknown_decision(harness: Harness) -> None:
+    batch = _batch(harness)
+    response = harness.request("POST", "/decide", {
+        "batch_id": batch.batch_id, "nonce": batch.nonce, "decision": "maybe",
+    })
+    assert response.status == 400
+    assert "Unknown decision" in response.text
+    assert harness.store.get_batch(batch.batch_id).state == PENDING

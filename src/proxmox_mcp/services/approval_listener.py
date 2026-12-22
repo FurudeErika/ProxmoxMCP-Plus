@@ -14,8 +14,10 @@ from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from .approvals import (
+    ABORTED,
     DENIED,
     EXECUTED,
+    EXECUTING,
     EXPIRED,
     FAILED,
     PENDING,
@@ -24,6 +26,7 @@ from .approvals import (
     ApprovalPasswordError,
     ApprovalRecord,
     ApprovalStore,
+    BatchRecord,
     PasswordGate,
 )
 
@@ -31,6 +34,7 @@ MAX_FORM_BYTES = 16 * 1024
 RECENT_COUNT = 10
 
 Executor = Callable[[ApprovalRecord], None]
+BatchExecutor = Callable[[str, str], BatchRecord]
 
 TEXTS: dict[str, dict[str, str]] = {
     "en": {
@@ -46,7 +50,17 @@ TEXTS: dict[str, dict[str, str]] = {
         "locked": "Too many wrong passwords; try again later", "wrong_password": "Wrong approval password",
         "unknown_decision": "Unknown decision",
         "pending": "pending", "executing": "executing", "executed": "executed", "failed": "failed",
-        "denied": "denied", "expired": "expired", "unknown": "unknown",
+        "denied": "denied", "expired": "expired", "unknown": "unknown", "aborted": "aborted",
+        "batch": "Batch", "batch_count": "{count} operations, in this order",
+        "batch_approve": "Approve all {count}",
+        "batch_order": "Runs in the listed order; the batch stops at the first failure.",
+        "batch_ended_notice": "Batch {state}: {detail}",
+        "batch_member": "This operation belongs to a batch; decide the batch",
+        "batch_empty": "Batch has no operations",
+        "batch_changed": "Batch contents changed after submission",
+        "batch_member_unready": "A batch member is no longer approvable: {state}",
+        "batch_not_executing": "Batch has not been approved for execution",
+        "batches_disabled": "Batch approval is not enabled on this server",
     },
     "de": {
         "title": "Proxmox-MCP-Freigaben", "heading": "Offene Freigaben",
@@ -62,7 +76,17 @@ TEXTS: dict[str, dict[str, str]] = {
         "locked": "Zu viele falsche Passwörter, bitte später erneut versuchen",
         "wrong_password": "Falsches Freigabe-Passwort", "unknown_decision": "Unbekannte Entscheidung",
         "pending": "offen", "executing": "läuft", "executed": "ausgeführt", "failed": "fehlgeschlagen",
-        "denied": "abgelehnt", "expired": "abgelaufen", "unknown": "unklar",
+        "denied": "abgelehnt", "expired": "abgelaufen", "unknown": "unklar", "aborted": "abgebrochen",
+        "batch": "Stapel", "batch_count": "{count} Aktionen, in dieser Reihenfolge",
+        "batch_approve": "Alle {count} freigeben",
+        "batch_order": "Läuft der Reihe nach; der Stapel stoppt beim ersten Fehler.",
+        "batch_ended_notice": "Stapel {state}: {detail}",
+        "batch_member": "Diese Aktion gehört zu einem Stapel; entscheide über den Stapel",
+        "batch_empty": "Der Stapel enthält keine Aktionen",
+        "batch_changed": "Der Stapelinhalt wurde nach dem Einreichen geändert",
+        "batch_member_unready": "Eine Stapel-Aktion ist nicht mehr freigebbar: {state}",
+        "batch_not_executing": "Der Stapel wurde nicht zur Ausführung freigegeben",
+        "batches_disabled": "Stapel-Freigabe ist auf diesem Server nicht aktiviert",
     },
 }
 
@@ -75,6 +99,7 @@ def _text(language: str, key: str, **params: str) -> str:
 
 
 _STATE_TONES = {EXECUTED: "ok", FAILED: "bad", UNKNOWN: "bad", DENIED: "muted", EXPIRED: "muted"}
+_STATE_TONES[ABORTED] = "muted"
 
 _BASE_CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1c1c1a;--muted:#6b6b66;--line:#e4e4df;
@@ -124,6 +149,10 @@ ul.recent .state{font-size:12px;font-weight:600;min-width:72px}
 a{color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}
 .ttl{display:none}}
+ol.ops{list-style:none;margin:0 0 14px;padding:0}
+ol.ops>li{margin:0 0 14px;padding:0 0 10px;border-bottom:1px solid var(--line)}
+ol.ops>li:last-child{border-bottom:0;margin-bottom:4px}
+ol.ops pre{max-height:200px}
 """
 
 
@@ -167,15 +196,64 @@ def _recent_item(record: ApprovalRecord, language: str) -> str:
     )
 
 
+def _batch_card(batch: BatchRecord, members: list[ApprovalRecord], now: float, language: str) -> tuple[str, str]:
+    esc = html.escape
+    t = TEXTS[language]
+    left = max(0.0, batch.expires_at - now)
+    share = left / max(1.0, batch.expires_at - batch.created_at)
+    css_id = "batch-" + batch.batch_id.replace("-", "")
+    css = f"#{css_id} .ttl i{{--from:{share:.4f};animation-duration:{left:.0f}s}}" if batch.state == PENDING else ""
+    running = batch.state == EXECUTING
+    rows = []
+    for member in members:
+        state = f' <span class="muted">&middot; {esc(t.get(member.state, member.state))}</span>' if running else ""
+        rows.append(
+            f'<li><span class="tool">{esc(member.tool_name)}</span>'
+            f'<span class="muted"> &middot; {esc(_text(language, "target", target=member.target))}</span>{state}'
+            f'<pre>{esc(member.display_summary)}</pre></li>'
+        )
+    ttl = '<div class="ttl" aria-hidden="true"><i></i></div>' if batch.state == PENDING else ""
+    form = f"""<form method="post" action="/decide" autocomplete="off">
+<input type="hidden" name="batch_id" value="{esc(batch.batch_id)}">
+<input type="hidden" name="nonce" value="{esc(batch.nonce)}">
+<button class="approve" type="submit" name="decision" value="approve">{esc(_text(language, "batch_approve", count=str(len(members))))}</button>
+<button class="deny" type="submit" name="decision" value="deny">{esc(t["deny"])}</button>
+</form>""" if batch.state == PENDING else ""
+    card = f"""<section class="card" id="{css_id}">
+<div class="head"><span class="tool">{esc(t["batch"])}</span><span class="pill">{esc(_text(language, "batch_count", count=str(len(members))))}</span></div>
+<p class="meta">{esc(t["batch_order"])}</p>
+<ol class="ops">{''.join(rows)}</ol>
+{ttl}
+<p class="meta">{esc(_text(language, "expires", when=_when(batch.expires_at)))} &middot; ID {esc(batch.batch_id)}</p>
+{form}
+</section>"""
+    return card, css
+
+
+def _batch_outcome(batch: BatchRecord, language: str) -> tuple[str, str]:
+    t = TEXTS[language]
+    detail = batch.error or t["see_recent"]
+    tone = "ok" if batch.state == EXECUTED else ("bad" if batch.state in {FAILED, UNKNOWN} else "muted")
+    return _text(language, "batch_ended_notice", state=batch.state, detail=detail), tone
+
+
 def render_page(store: ApprovalStore, *, notice: str = "", tone: str = "", now: Optional[float] = None,
                 language: str = "en") -> tuple[str, str]:
     """Return the page and the CSP hash of its stylesheet."""
     current = time.time() if now is None else now
-    pending = list(reversed(store.list_requests(states={PENDING})))
-    recent = [r for r in store.list_requests(limit=RECENT_COUNT + len(pending)) if r.state != PENDING][:RECENT_COUNT]
+    pending_batches = list(reversed(store.list_batches(states={PENDING})))
+    running_batches = list(reversed(store.list_batches(states={EXECUTING})))
+    # Batch members are decided through their batch card, never as single requests.
+    singles = [r for r in reversed(store.list_requests(states={PENDING})) if r.batch_id is None]
+    recent = [r for r in store.list_requests(limit=RECENT_COUNT + len(singles) + len(pending_batches))
+              if r.state != PENDING][:RECENT_COUNT]
     cards: list[str] = []
     styles = [_BASE_CSS]
-    for record in pending:
+    for batch in pending_batches + running_batches:
+        card, css = _batch_card(batch, store.members(batch.batch_id), current, language)
+        cards.append(card)
+        styles.append(css)
+    for record in singles:
         card, css = _pending_card(record, current, language)
         cards.append(card)
         styles.append(css)
@@ -186,8 +264,11 @@ def render_page(store: ApprovalStore, *, notice: str = "", tone: str = "", now: 
     body = "".join(cards) if cards else f'<p class="empty">{html.escape(t["empty"])}</p>'
     items = "".join(_recent_item(r, language) for r in recent)
     history = f'<h2>{html.escape(t["recent"])}</h2><ul class="recent">{items}</ul>' if recent else ""
+    # A batch runs on a worker after the form returns, so the page refreshes instead of
+    # holding the request open. Meta refresh is not governed by the CSP below.
+    refresh = '<meta http-equiv="refresh" content="5">' if running_batches else ""
     page = f"""<!DOCTYPE html>
-<html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="{language}"><head><meta charset="utf-8">{refresh}<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(t["title"])}</title><style>{stylesheet}</style></head>
 <body><main>
 <h1>{html.escape(t["heading"])}</h1>
@@ -211,6 +292,7 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
     store: ApprovalStore
     gate: PasswordGate
     execute: Executor
+    execute_batch: Optional[BatchExecutor] = None
     allowed_hosts: frozenset[str]
     language: str
     server_version = "ProxmoxMCPApproval"
@@ -281,7 +363,16 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
             return
         if not self._authenticate():
             return
-        operation_id = parse_qs(url.query).get("op", [""])[0]
+        query = parse_qs(url.query)
+        batch_id = query.get("batch", [""])[0]
+        if batch_id:
+            batch = self.store.get_batch(batch_id)
+            if batch is None or batch.state == PENDING:
+                self._page(200)
+                return
+            self._page(200, *_batch_outcome(batch, self.language))
+            return
+        operation_id = query.get("op", [""])[0]
         record = self.store.get(operation_id) if operation_id else None
         if record is None or record.state == PENDING:
             self._page(200)
@@ -304,9 +395,25 @@ class ApprovalRequestHandler(BaseHTTPRequestHandler):
         if not self._authenticate():
             return
         form = parse_qs(self.rfile.read(length).decode("utf-8", errors="replace"))
-        operation_id = form.get("operation_id", [""])[0]
+        batch_id = form.get("batch_id", [""])[0]
         nonce = form.get("nonce", [""])[0]
         decision = form.get("decision", [""])[0]
+        if batch_id:
+            try:
+                if decision == "approve":
+                    if self.execute_batch is None:
+                        raise ApprovalError("Batch approval is not enabled", key="batches_disabled")
+                    batch = self.execute_batch(batch_id, nonce)
+                elif decision == "deny":
+                    batch = self.store.claim_batch(batch_id, nonce, approve=False)
+                else:
+                    raise ApprovalError("Unknown decision", key="unknown_decision")
+            except ApprovalError as exc:
+                self._page(400, _text(self.language, exc.key, **exc.params), "bad")
+                return
+            self._send(303, location=f"/?batch={batch.batch_id}")
+            return
+        operation_id = form.get("operation_id", [""])[0]
         try:
             if decision == "approve":
                 record = self.store.claim(operation_id, nonce, approve=True)
@@ -329,11 +436,12 @@ class ApprovalListener:
     """Listener thread; bind errors raise at construction (fail closed)."""
 
     def __init__(self, *, host: str, port: int, store: ApprovalStore, gate: PasswordGate, execute: Executor,
-                 language: str = "en") -> None:
+                 language: str = "en", execute_batch: Optional[BatchExecutor] = None) -> None:
         handler: Any = type(
             "BoundApprovalRequestHandler",
             (ApprovalRequestHandler,),
-            {"store": store, "gate": gate, "execute": staticmethod(execute), "language": language},
+            {"store": store, "gate": gate, "execute": staticmethod(execute), "language": language,
+             "execute_batch": staticmethod(execute_batch) if execute_batch is not None else None},
         )
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True

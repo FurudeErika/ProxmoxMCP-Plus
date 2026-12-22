@@ -38,6 +38,8 @@ tunnel for remote operator access; do not expose the HTTP listener directly.
 | `retention_days` | `30` | finished requests are pruned at startup |
 | `sqlite_path` | `<jobs.sqlite_path>.approvals` | shared with the OpenAPI proxy |
 | `language` | `en` | `en` or `de` |
+| `allow_batches` | `false` | adds `propose_batch` and `get_batch_status`; requires `enabled: true` |
+| `batch_max_operations` | `25` | 2–100 members per batch |
 | `notify_url` | none | webhook for queue events, for example an ntfy topic |
 | `notify_timeout_seconds` | `5` | 1–60 per webhook call |
 
@@ -56,14 +58,38 @@ States: `pending` → `executing` → `executed` | `failed`; `pending` → `deni
 `expired`. A request still `executing` at restart becomes `unknown` and is never
 re-run; check Proxmox by hand.
 
+## Batches
+
+`approval.allow_batches: true` adds two tools. `propose_batch` takes an ordered list of
+`{"tool": ..., "arguments": {...}}` entries and returns a `batch_id`; `get_batch_status`
+reports the batch and each member. The operator sees one card that lists every member in
+run order and decides once: approve releases all of them, deny denies all of them.
+
+Every member must be an operation the target's policy already refuses to run without
+approval. Unknown tools, ungated tools, a read-only target, tools excluded by the
+exposure policy or by the client's permissions, and commands the command policy denies
+are refused when the batch is proposed, so `propose_batch` can never become a path
+around the gate. Members are ordinary queue records, so the per-member re-checks
+(digest, read-only target, tool exposure, client permissions, operation policy, resource
+names) still run before each one executes.
+
+After approval the members run in the listed order on a worker thread and the run stops
+at the first failure: the members that never ran become `aborted` and the batch ends
+`failed` with the position it stopped at. The page shows each member's state and
+refreshes every five seconds while a batch is executing.
+
+A batch digest covers the digests of all of its members, so adding, removing or
+rewriting a member after the operator loaded the page voids the batch. Members cannot be
+approved individually — deciding the batch is the only way through.
+
 ## Notifications
 
 `approval.notify_url` posts a small JSON body to a webhook — an ntfy topic works — when
-a request is submitted or decided, so the operator knows to open the page instead of
-watching it. Delivery is best-effort on a background thread: it never blocks or fails an
-approval, and a failing endpoint only counts as dropped. Payloads carry identifiers,
-states, expiry and a truncated summary; they never carry the approval nonce, the digest
-or the raw execution arguments.
+a request or batch is submitted, decided or finished, so the operator knows to open the
+page instead of watching it. Delivery is best-effort on a background thread: it never
+blocks or fails an approval, and a failing endpoint only counts as dropped. Payloads
+carry identifiers, states, counts, expiry and a truncated summary; they never carry the
+approval nonce, the digest or the raw execution arguments.
 
 ## Job retries and the OpenAPI proxy
 

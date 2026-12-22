@@ -5,7 +5,9 @@ from __future__ import annotations
 from mcp.types import ToolAnnotations
 
 # Registered only when the out-of-band approval queue is enabled.
-APPROVAL_TOOLS = frozenset({"get_approval_status", "list_pending_approvals"})
+APPROVAL_TOOLS = frozenset(
+    {"get_approval_status", "list_pending_approvals", "propose_batch", "get_batch_status"}
+)
 
 BUILTIN_TOOL_NAMES = frozenset(
     {
@@ -47,6 +49,8 @@ BUILTIN_TOOL_NAMES = frozenset(
         "reconcile_job",
         "get_approval_status",
         "list_pending_approvals",
+        "propose_batch",
+        "get_batch_status",
         "get_containers",
         "preflight_container_migration",
         "start_container",
@@ -124,6 +128,9 @@ BUILTIN_TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "poll_job": _read_only(),
     "get_approval_status": _read_only(open_world=False),
     "list_pending_approvals": _read_only(open_world=False),
+    "get_batch_status": _read_only(open_world=False),
+    # Queues operations for approval; the mutation itself happens after the operator decides.
+    "propose_batch": _write(destructive=False, idempotent=False),
     "get_containers": _read_only(),
     "preflight_container_migration": _read_only(),
     "get_container_config": _read_only(),

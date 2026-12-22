@@ -377,6 +377,14 @@
         {
             "name": "list_pending_approvals",
             "description": "List high-risk operations waiting for human approval"
+        },
+        {
+            "name": "propose_batch",
+            "description": "Queue several approval-gated operations as one operator decision; nothing runs until the batch is approved"
+        },
+        {
+            "name": "get_batch_status",
+            "description": "Check an approval batch and the state of every member"
         }
     ],
     "keywords": [

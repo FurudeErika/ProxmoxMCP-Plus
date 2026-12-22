@@ -742,3 +742,15 @@ GET_APPROVAL_STATUS_DESC = """Check a queued high-risk operation by operation_id
 failed, denied, expired or unknown, with its result once finished. Never returns approval secrets."""
 
 LIST_PENDING_APPROVALS_DESC = """List high-risk operations waiting for human approval, with sanitized summaries."""
+
+PROPOSE_BATCH_DESC = """Queue several approval-gated operations as ONE operator decision.
+
+Every entry must be an operation the target's policy already refuses to run without
+approval; anything ungated is rejected, so this can never execute a write the operator
+would not have seen. Nothing runs here: the whole batch is stored, the operator approves
+or denies it on the approval page, and after approval the operations run in the order
+given and stop at the first failure. Poll get_batch_status with the returned batch_id;
+do not call the underlying tools again."""
+
+GET_BATCH_STATUS_DESC = """Check an approval batch by batch_id: its state, each member's state
+and result, and where an ordered run stopped. Never returns approval secrets."""

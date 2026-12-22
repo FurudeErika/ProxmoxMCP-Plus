@@ -208,11 +208,15 @@ class ApprovalConfig(BaseModel):
     retention_days: int = Field(default=30, ge=1, le=3650)
     sqlite_path: Optional[str] = None
     language: Literal["en", "de"] = "en"
+    allow_batches: StrictBool = False
+    batch_max_operations: int = Field(default=25, ge=2, le=100)
     notify_url: Optional[str] = None
     notify_timeout_seconds: float = Field(default=5.0, gt=0, le=60, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_listener(self) -> "ApprovalConfig":
+        if self.allow_batches and not self.enabled:
+            raise ValueError("approval.allow_batches requires approval.enabled=true")
         if self.notify_url:
             scheme = self.notify_url.split(":", 1)[0].lower()
             if scheme not in {"http", "https"}:

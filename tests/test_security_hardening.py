@@ -57,7 +57,8 @@ def test_manifest_declares_all_registered_tools():
         approvals=Mock(),
         proxmox_managers={},
         tool_registry=tool_registry,
-        config=SimpleNamespace(ssh=SimpleNamespace(user="root", allow_node_commands=True, allow_container_key_management=True)),
+        config=SimpleNamespace(ssh=SimpleNamespace(user="root", allow_node_commands=True, allow_container_key_management=True),
+                               approval=SimpleNamespace(allow_batches=True)),
         logger=Mock(),
     )
     for plugin in (

@@ -78,6 +78,8 @@ from proxmox_mcp.tools.definitions import (
     UPDATE_VM_RESOURCES_DESC,
     GET_APPROVAL_STATUS_DESC,
     LIST_PENDING_APPROVALS_DESC,
+    GET_BATCH_STATUS_DESC,
+    PROPOSE_BATCH_DESC,
 )
 from proxmox_mcp.security.access import client_principal, permitted_targets
 from proxmox_mcp.tools.base import ProxmoxTool
@@ -89,6 +91,13 @@ class GetContainersPayload(BaseModel):
     include_stats: bool = Field(False, description="Fetch per-container live stats and fallbacks")
     include_raw: bool = Field(False, description="Include raw status/config")
     format_style: Literal["pretty", "json"] = Field("pretty", description="'pretty' or 'json'")
+
+
+class BatchChange(BaseModel):
+    """One approval-gated operation inside a batch."""
+
+    tool: str = Field(description="Approval-gated tool name, for example 'update_vm_config'")
+    arguments: dict[str, Any] = Field(default_factory=dict, description="Keyword arguments for that tool")
 
 
 class CoreToolsPlugin(RegistryPluginBase):
@@ -286,6 +295,31 @@ class ApprovalToolsPlugin(RegistryPluginBase):
             now = time.time()
             pending = runtime.store.list_requests(states={"pending"})
             return {"pending": [record.public_view(now) for record in pending if visible(record)]}
+
+        approval = getattr(server.config, "approval", None)
+        if not getattr(approval, "allow_batches", False):
+            return
+
+        @server.tool_registry.tool(description=PROPOSE_BATCH_DESC)
+        def propose_batch(
+            changes: Annotated[list[BatchChange], Field(description="Operations to approve as one batch, in run order")],
+            target: Annotated[Optional[str], Field(description="Configured target name; required when multiple targets exist", default=None)] = None,
+        ) -> Any:
+            return runtime.queue_batch(
+                target=target,
+                principal=client_principal(server.config.mcp.transport),
+                changes=[change.model_dump() for change in changes],
+            )
+
+        @server.tool_registry.tool(description=GET_BATCH_STATUS_DESC)
+        def get_batch_status(
+            batch_id: Annotated[str, Field(description="batch_id returned by propose_batch")],
+        ) -> Any:
+            members = runtime.store.members(batch_id)
+            batch = runtime.store.get_batch(batch_id)
+            if batch is None or not any(visible(member) for member in members):
+                raise ValueError("Unknown approval batch_id")
+            return batch.public_view(time.time(), members)
 
 
 class VMToolsPlugin(RegistryPluginBase):

@@ -55,9 +55,9 @@ def test_webhook_payload_is_allowlisted_and_truncated() -> None:
         return Response()
 
     notifier = ApprovalNotifier(url=URL, timeout_seconds=3, opener=opener)
-    notifier.publish("submitted", {
-        "operation_id": "op-1",
-        "tool_name": "delete_vm",
+    notifier.publish("batch_submitted", {
+        "batch_id": "b-1",
+        "operation_count": 3,
         "target": "lab",
         "state": "pending",
         "expires_at": 1234.0,
@@ -73,9 +73,9 @@ def test_webhook_payload_is_allowlisted_and_truncated() -> None:
     assert request.headers["Content-type"] == "application/json"
     assert timeout == 3
     assert body == {
-        "event": "submitted",
-        "operation_id": "op-1",
-        "tool_name": "delete_vm",
+        "event": "batch_submitted",
+        "batch_id": "b-1",
+        "operation_count": 3,
         "target": "lab",
         "state": "pending",
         "expires_at": 1234.0,
@@ -112,13 +112,26 @@ def test_store_publishes_lifecycle_events(tmp_path: Any) -> None:
         single = store.submit(target="lab", tool_name="delete_vm", arguments={}, display_summary="Delete VM 9",
                               ttl_seconds=300)
         store.claim(single.operation_id, single.nonce, approve=False)
+
+        batch = store.create_batch(display_summary="2 operations", ttl_seconds=300)
+        for index in range(2):
+            store.submit(target="lab", tool_name="stop_vm", arguments={}, display_summary=f"Stop VM {index}",
+                         ttl_seconds=300, batch_id=batch.batch_id, seq=index)
+        sealed = store.seal_batch(batch.batch_id)
+        store.claim_batch(batch.batch_id, sealed.nonce, approve=True)
+        for member in store.members(batch.batch_id):
+            store.claim_batch_member(member.operation_id)
+            store.finish(member.operation_id, succeeded=True)
+        store.finish_batch(batch.batch_id, state="executed")
     finally:
         store.close()
 
     names = [event for event, _ in events]
-    assert names == ["submitted", "decided"]
+    assert names == ["submitted", "decided", "submitted", "submitted", "batch_submitted", "batch_decided",
+                     "batch_finished"]
     assert events[0][1]["operation_id"] == single.operation_id
-    assert events[1][1]["state"] == "denied"
+    assert events[4][1]["operation_count"] == 2
+    assert events[6][1]["state"] == "executed"
 
 
 def test_broken_observer_cannot_break_the_queue(tmp_path: Any) -> None:
@@ -130,8 +143,10 @@ def test_broken_observer_cannot_break_the_queue(tmp_path: Any) -> None:
         record = store.submit(target="lab", tool_name="delete_vm", arguments={}, display_summary="Delete VM 9",
                               ttl_seconds=300)
         assert store.get(record.operation_id) is not None
-        store.claim(record.operation_id, record.nonce, approve=False)
-        assert store.get(record.operation_id).state == "denied"
+        batch = store.create_batch(display_summary="1 operation", ttl_seconds=300)
+        store.submit(target="lab", tool_name="stop_vm", arguments={}, display_summary="Stop VM 1",
+                     ttl_seconds=300, batch_id=batch.batch_id, seq=0)
+        assert store.seal_batch(batch.batch_id).digest
     finally:
         store.close()
 
@@ -149,6 +164,7 @@ def test_notify_url_is_validated_even_while_disabled() -> None:
 def test_notify_defaults_are_conservative() -> None:
     config = ApprovalConfig()
     assert config.notify_url is None
+    assert config.allow_batches is False
     assert config.notify_timeout_seconds == 5.0
 
 
@@ -181,3 +197,4 @@ def test_valid_notify_url_is_accepted() -> None:
     config = ApprovalConfig(enabled=True, password_hash=OPERATOR_HASH,
                             notify_url="https://ntfy.example/topic")
     assert config.notify_url == "https://ntfy.example/topic"
+    assert config.allow_batches is False
