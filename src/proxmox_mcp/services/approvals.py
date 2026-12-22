@@ -112,10 +112,12 @@ class ApprovalRecord:
 class ApprovalStore:
     """Shared by all processes of a deployment."""
 
-    def __init__(self, sqlite_path: str, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, sqlite_path: str, *, clock: Callable[[], float] = time.time,
+                 observer: Optional[Callable[[str, dict[str, Any]], None]] = None) -> None:
         self.sqlite_path = str(Path(sqlite_path).expanduser())
         Path(self.sqlite_path).parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
+        self._observer = observer
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.sqlite_path, check_same_thread=False, timeout=30.0, isolation_level=None)
         self._finalizer = weakref.finalize(self, self._conn.close)
@@ -172,6 +174,14 @@ class ApprovalStore:
                 (EXPIRED, PENDING, self._clock()),
             )
 
+    def _notify(self, event: str, payload: dict[str, Any]) -> None:
+        if self._observer is None:
+            return
+        try:
+            self._observer(event, payload)
+        except Exception:  # noqa: BLE001, S110 - a broken notifier must not block or fail an approval
+            pass
+
     def submit(self, *, target: str, tool_name: str, arguments: dict[str, Any], display_summary: str,
                ttl_seconds: int) -> ApprovalRecord:
         canonical = canonical_arguments(arguments)
@@ -197,6 +207,9 @@ class ApprovalStore:
                 (record.operation_id, target, tool_name, canonical, summary, record.digest, record.nonce,
                  PENDING, record.created_at, record.expires_at),
             )
+        self._notify("submitted", {"operation_id": record.operation_id, "target": target,
+                                   "tool_name": tool_name, "summary": summary,
+                                   "expires_at": record.expires_at})
         return record
 
     def get(self, operation_id: str) -> Optional[ApprovalRecord]:
@@ -246,7 +259,10 @@ class ApprovalStore:
             claimed = self._conn.execute(
                 "SELECT * FROM approval_requests WHERE operation_id = ?", (operation_id,)
             ).fetchone()
-        return ApprovalRecord(**dict(claimed))
+        decided = ApprovalRecord(**dict(claimed))
+        self._notify("decided", {"operation_id": operation_id, "target": decided.target,
+                                 "tool_name": decided.tool_name, "state": decided.state})
+        return decided
 
     def finish(self, operation_id: str, *, succeeded: bool, result: Any = None, error: Optional[str] = None) -> None:
         result_json = json.dumps(sanitize_value(result), sort_keys=True, default=str) if result is not None else None

@@ -38,6 +38,8 @@ tunnel for remote operator access; do not expose the HTTP listener directly.
 | `retention_days` | `30` | finished requests are pruned at startup |
 | `sqlite_path` | `<jobs.sqlite_path>.approvals` | shared with the OpenAPI proxy |
 | `language` | `en` | `en` or `de` |
+| `notify_url` | none | webhook for queue events, for example an ntfy topic |
+| `notify_timeout_seconds` | `5` | 1–60 per webhook call |
 
 The server refuses to start if approval mode is set without `approval.enabled`, the
 hash is missing or malformed, the host is not loopback, or a port collides.
@@ -53,6 +55,15 @@ hash is missing or malformed, the host is not loopback, or a port collides.
 States: `pending` → `executing` → `executed` | `failed`; `pending` → `denied` |
 `expired`. A request still `executing` at restart becomes `unknown` and is never
 re-run; check Proxmox by hand.
+
+## Notifications
+
+`approval.notify_url` posts a small JSON body to a webhook — an ntfy topic works — when
+a request is submitted or decided, so the operator knows to open the page instead of
+watching it. Delivery is best-effort on a background thread: it never blocks or fails an
+approval, and a failing endpoint only counts as dropped. Payloads carry identifiers,
+states, expiry and a truncated summary; they never carry the approval nonce, the digest
+or the raw execution arguments.
 
 ## Job retries and the OpenAPI proxy
 

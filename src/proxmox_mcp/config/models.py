@@ -208,10 +208,20 @@ class ApprovalConfig(BaseModel):
     retention_days: int = Field(default=30, ge=1, le=3650)
     sqlite_path: Optional[str] = None
     language: Literal["en", "de"] = "en"
+    notify_url: Optional[str] = None
+    notify_timeout_seconds: float = Field(default=5.0, gt=0, le=60, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_listener(self) -> "ApprovalConfig":
+        if self.notify_url:
+            scheme = self.notify_url.split(":", 1)[0].lower()
+            if scheme not in {"http", "https"}:
+                raise ValueError("approval.notify_url must be an http(s) endpoint")
+            if "@" in self.notify_url:
+                raise ValueError("approval.notify_url must not contain credentials")
         if not self.enabled:
+            # The listener never starts, so a hash is not required yet; a broken notify
+            # URL is still a configuration error worth reporting at startup.
             return self
         if self.password_hash is None or _SCRYPT_HASH_RE.fullmatch(self.password_hash.strip()) is None:
             raise ValueError(

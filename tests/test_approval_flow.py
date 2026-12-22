@@ -453,7 +453,7 @@ def test_runtime_accepts_injected_clock(tmp_path: Path) -> None:
     config = SimpleNamespace(
         approval=SimpleNamespace(sqlite_path=str(tmp_path / "a.sqlite3"), retention_days=30,
                                  password_hash=PASSWORD_HASH, max_failed_attempts=5, lockout_seconds=60,
-                                 ttl_seconds=60),
+                                 ttl_seconds=60, notify_url=None, notify_timeout_seconds=5.0),
         jobs=SimpleNamespace(sqlite_path="unused"),
     )
     runtime = ApprovalRuntime(SimpleNamespace(config=config), clock=lambda: 42.0)

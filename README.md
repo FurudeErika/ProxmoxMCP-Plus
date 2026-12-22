@@ -61,7 +61,7 @@ What you get:
 | Dual access paths | Native MCP for agent workflows and OpenAPI for standard HTTP automation |
 | Proxmox-oriented workflows | Day-2 VM, LXC, snapshot, backup, ISO, storage, and cluster operations |
 | Long-running operations | Stable `job_id`s, Proxmox `UPID` tracking, polling, retry, cancel, and audit history |
-| Safer execution | Proxmox API tokens, OpenAPI bearer auth, command policy, approval tokens, TLS validation, and MCP HTTP Host/Origin controls |
+| Safer execution | Proxmox API tokens, OpenAPI bearer auth, command policy, approval tokens, out-of-band approval with webhooks, TLS validation, and MCP HTTP Host/Origin controls |
 | Real validation | Unit, integration, Docker/OpenAPI, and live Proxmox e2e entry points are documented in the repo |
 
 ## Quick Start

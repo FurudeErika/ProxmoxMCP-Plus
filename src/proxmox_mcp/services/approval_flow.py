@@ -19,6 +19,7 @@ from proxmox_mcp.security.resources import validate_guest_id, validate_segment
 from proxmox_mcp.security.sanitization import sanitize_string
 
 from .approval_listener import ApprovalListener
+from .approval_notifier import ApprovalNotifier
 from .approvals import ApprovalRecord, ApprovalStore, PasswordGate, EXECUTING
 
 JOB_TOOLS = frozenset({"retry_job", "reconcile_job"})
@@ -128,7 +129,9 @@ class ApprovalRuntime:
         config = server.config.approval
         self.server = server
         self.config = config
-        self.store = ApprovalStore(approvals_sqlite_path(server.config), **({"clock": clock} if clock else {}))
+        self.notifier = ApprovalNotifier(url=config.notify_url, timeout_seconds=config.notify_timeout_seconds)
+        self.store = ApprovalStore(approvals_sqlite_path(server.config), observer=self.notifier.publish,
+                                   **({"clock": clock} if clock else {}))
         try:
             self.recovered = self.store.recover_interrupted()
             self.store.prune(config.retention_days)
@@ -148,6 +151,7 @@ class ApprovalRuntime:
         if self.listener is not None:
             self.listener.close()
         self.store.close()
+        self.notifier.close()
 
     def queue(self, *, tool_name: str, target: str, principal: str, toolset: Any, handler: Callable[..., Any],
               args: tuple[Any, ...], kwargs: dict[str, Any], now: float) -> list[TextContent]:
